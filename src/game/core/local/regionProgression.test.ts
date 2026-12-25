@@ -1,0 +1,458 @@
+import { describe, expect, it } from 'vitest'
+import {
+  buildSeasonRivals,
+  buyCharacterWithSurplus,
+  canSwitchRegion,
+  collectionProgress,
+  defaultProgression,
+  finishSeason,
+  normalizeProgression,
+  resolveRelegation,
+  surplusMoney,
+  switchRegion,
+  unlockCharacters,
+  unlockPriceFor,
+  type RegionProgression,
+} from './regionProgression'
+import { CHARACTERS_BY_REGION, JIAN_CHARACTERS, characterById, characterByName, type RegionId } from './tableCharacters'
+
+function seededRandom(seed = 42) {
+  let state = seed >>> 0
+  return () => {
+    state = (state * 1664525 + 1013904223) >>> 0
+    return state / 0x100000000
+  }
+}
+
+function makeProgression(overrides: Partial<RegionProgression> = {}): RegionProgression {
+  return { ...defaultProgression('jizhou', seededRandom(1)), ...overrides }
+}
+
+describe('四赛区对手池', () => {
+  it('吉安：13 个吉安角色里去掉本家，取 12 位并按档位从温和到凶悍排序', () => {
+    const rivals = buildSeasonRivals({ region: 'jian', humanCharacterId: 'jizhou' })
+    expect(rivals).toHaveLength(12)
+    expect(rivals).not.toContain('吉州薄酥')
+    expect(new Set(rivals).size).toBe(12)
+    const tiers = rivals.map((name) => characterByName(name)?.tier ?? 0)
+    expect([...tiers].sort((a, b) => a - b)).toEqual(tiers)
+    // 本家换成吉安其他角色时，吉州薄酥会补进对手池
+    const other = buildSeasonRivals({ region: 'jian', humanCharacterId: 'qingyuan' })
+    expect(other).toHaveLength(12)
+    expect(other).not.toContain('青原土鸡')
+    expect(other).toContain('吉州薄酥')
+  })
+
+  it('江西：10 个地市角色 + 随行种子（吉安角色），共 11 位', () => {
+    const rivals = buildSeasonRivals({ region: 'jiangxi', humanCharacterId: 'jizhou', seedCharacterId: 'qingyuan' })
+    expect(rivals).toHaveLength(11)
+    expect(new Set(rivals).size).toBe(11)
+    expect(rivals).toContain('青原土鸡')
+    for (const character of CHARACTERS_BY_REGION.jiangxi) expect(rivals).toContain(character.name)
+    expect(rivals).not.toContain('吉州薄酥')
+    // 没有种子时从吉安角色补位，仍凑齐 11 位
+    const noSeed = buildSeasonRivals({ region: 'jiangxi', humanCharacterId: 'jizhou', seedCharacterId: null })
+    expect(noSeed).toHaveLength(11)
+    expect(new Set(noSeed).size).toBe(11)
+    // 种子与本家同名时自动忽略
+    const sameSeed = buildSeasonRivals({ region: 'jiangxi', humanCharacterId: 'qingyuan', seedCharacterId: 'qingyuan' })
+    expect(sameSeed).toHaveLength(11)
+    expect(sameSeed).not.toContain('青原土鸡')
+  })
+
+  it('全国/世界：从 34/30 位里随机抽 10 位 + 上级种子，抽签固定后读档不重洗', () => {
+    const china = buildSeasonRivals({ region: 'china', humanCharacterId: 'jizhou', seedCharacterId: 'jx-nanchang', random: seededRandom(7) })
+    expect(china).toHaveLength(11)
+    expect(new Set(china).size).toBe(11)
+    expect(china).toContain('南昌拌粉')
+    // 除种子外全是全国赛区角色
+    const seeded = china.filter((name) => name !== '南昌拌粉')
+    expect(seeded.every((name) => characterByName(name)?.region === 'china')).toBe(true)
+    expect(buildSeasonRivals({ region: 'china', humanCharacterId: 'jizhou', seedCharacterId: 'jx-nanchang', random: seededRandom(7) })).toEqual(china)
+    // 不同随机源抽出不同组合
+    const other = buildSeasonRivals({ region: 'china', humanCharacterId: 'jizhou', seedCharacterId: 'jx-nanchang', random: seededRandom(99) })
+    expect(other).toHaveLength(11)
+    expect(other).not.toEqual(china)
+
+    const world = buildSeasonRivals({ region: 'world', humanCharacterId: 'jizhou', seedCharacterId: 'cn-beijing', random: seededRandom(3) })
+    expect(world).toHaveLength(11)
+    expect(world).toContain('北京烤鸭')
+    expect(world.filter((name) => name !== '北京烤鸭').every((name) => characterByName(name)?.region === 'world')).toBe(true)
+  })
+})
+
+describe('进度规范化与旧存档迁移', () => {
+  it('默认进度：吉安赛区、初始解锁吉安 13 个角色、对手 12 位', () => {
+    const p = defaultProgression('qingyuan')
+    expect(p.region).toBe('jian')
+    expect(p.season).toBe(1)
+    expect(p.unlockedCharacters).toEqual(JIAN_CHARACTERS.map((c) => c.id))
+    expect(p.unlockedRegions).toEqual(['jian'])
+    expect(p.championships).toEqual({ jian: 0, jiangxi: 0, china: 0, world: 0 })
+    expect(p.rivalPool).toHaveLength(12)
+    expect(p.rivalPool).not.toContain('青原土鸡')
+    expect(p.leaderboardOptOut).toBe(false)
+  })
+
+  it('没有 progression 的旧存档按吉安赛区补齐，旧 clears 记入吉安冠军数', () => {
+    const p = normalizeProgression(undefined, { characterId: 'wanan', clears: 3 })
+    expect(p.region).toBe('jian')
+    expect(p.championships.jian).toBe(3)
+    expect(p.unlockedCharacters).toContain('wanan')
+    expect(p.rivalPool).toHaveLength(12)
+  })
+
+  it('非法字段被夹紧，缺失/损坏的对手池按当前赛区重建', () => {
+    const p = normalizeProgression({
+      region: 'china',
+      season: -2,
+      seeds: { china: '不存在', jiangxi: 'qingyuan' },
+      rivalPool: ['北京烤鸭', 'nope'],
+      highestRegion: 'jiangxi',
+      unlockedRegions: ['jiangxi', 'mars'],
+      championships: { jian: -1, china: 2.9, world: 1e9 },
+      unlockedCharacters: ['nope', 'jx-nanchang', 'jx-nanchang'],
+      achievements: { 'first-win': 100, 'bad id': 1 },
+      leaderboardOptOut: true,
+      relegatedEver: 'yes',
+    }, { characterId: '', clears: 0 })
+    expect(p.region).toBe('china')
+    // 最高赛区不能低于当前赛区
+    expect(p.highestRegion).toBe('china')
+    expect(p.unlockedRegions).toEqual(['jian', 'jiangxi', 'china'])
+    expect(p.season).toBe(1)
+    expect(p.seeds.jiangxi).toBe('qingyuan')
+    expect(p.seeds.china).toBeTruthy()
+    expect(p.rivalPool).toHaveLength(11)
+    expect(p.rivalPool.every((name) => Boolean(characterByName(name)))).toBe(true)
+    expect(p.championships).toEqual({ jian: 0, jiangxi: 0, china: 2, world: 100000 })
+    expect(p.unlockedCharacters).toContain('jx-nanchang')
+    expect(p.unlockedCharacters).not.toContain('nope')
+    expect(p.unlockedCharacters).toHaveLength(14)
+    expect(Object.keys(p.achievements)).toEqual(['first-win'])
+    expect(p.leaderboardOptOut).toBe(true)
+    expect(p.relegatedEver).toBe(false)
+  })
+
+  it('读档不重洗：合法的 rivalPool 原样保留（全国/世界抽签结果固定）', () => {
+    const pool = ['北京烤鸭', '天津麻花', '驴肉火烧', '刀削面', '烤全羊', '老边饺子', '延边冷面', '锅包肉', '生煎包', '大闸蟹', '青原土鸡']
+    const p = normalizeProgression({
+      region: 'china', rivalPool: pool, seeds: { china: 'qingyuan' },
+      highestRegion: 'china', unlockedRegions: ['jian', 'jiangxi', 'china'], unlockedCharacters: [],
+    })
+    expect(p.rivalPool).toEqual(pool)
+  })
+})
+
+describe('赛季结算与升降级', () => {
+  const top4 = (humanRank: number) => {
+    const order = ['吉州薄酥', '青原土鸡', '吉水腐竹', '永丰霉鱼']
+    const winner = order[0]
+    if (humanRank === 1) return order.map((name, index) => ({ name, isHuman: index === 0, rank: index + 1 }))
+    // 让本家排在第 humanRank 位，其余按顺序补
+    const others = ['青原土鸡', '吉水腐竹', '永丰霉鱼']
+    const names = [...others]
+    names.splice(humanRank - 1, 0, '吉州薄酥')
+    return names.map((name, index) => ({ name, isHuman: name === '吉州薄酥', rank: index + 1 }))
+  }
+
+  it('吉安前 2 名晋级江西，另一位前 2 名当随行种子，同时记录冠军与击败角色', () => {
+    const jian = makeProgression({ region: 'jian', rivalPool: buildSeasonRivals({ region: 'jian', humanCharacterId: 'jizhou' }) })
+    const first = finishSeason({ progression: jian, humanCharacterId: 'jizhou', standings: top4(1), humanRank: 1, random: seededRandom(5) })
+    expect(first.transition).toBe('promoted')
+    expect(first.region).toBe('jiangxi')
+    expect(first.champion).toBe(true)
+    expect(first.progression.region).toBe('jiangxi')
+    expect(first.progression.highestRegion).toBe('jiangxi')
+    expect(first.progression.unlockedRegions).toEqual(['jian', 'jiangxi'])
+    expect(first.progression.championships.jian).toBe(1)
+    expect(first.progression.season).toBe(2)
+    expect(first.progression.seeds.jiangxi).toBe(characterByName('青原土鸡')?.id)
+    expect(first.progression.rivalPool).toHaveLength(11)
+    expect(first.progression.rivalPool).toContain('青原土鸡')
+    expect(first.defeatedNames.sort()).toEqual(['青原土鸡', '吉水腐竹', '永丰霉鱼'].sort())
+
+    const second = finishSeason({ progression: jian, humanCharacterId: 'jizhou', standings: top4(2), humanRank: 2, random: seededRandom(5) })
+    expect(second.transition).toBe('promoted')
+    expect(second.champion).toBe(false)
+    expect(second.progression.seeds.jiangxi).toBe(characterByName('青原土鸡')?.id)
+    expect(second.progression.championships.jian).toBe(0)
+    expect(second.defeatedNames.sort()).toEqual(['吉水腐竹', '永丰霉鱼'].sort())
+
+    const third = finishSeason({ progression: jian, humanCharacterId: 'jizhou', standings: top4(3), humanRank: 3, random: seededRandom(5) })
+    expect(third.transition).toBe('stayed')
+    expect(third.region).toBe('jian')
+    expect(third.progression.region).toBe('jian')
+    expect(third.progression.season).toBe(2)
+    expect(third.defeatedNames).toEqual(['永丰霉鱼'])
+  })
+
+  it('江西/全国前 2 名继续晋级；世界赛前 2 名卫冕（保留前 2、重抽 10 国），3/4 名降回全国', () => {
+    const jx = makeProgression({ region: 'jiangxi', highestRegion: 'jiangxi', unlockedRegions: ['jian', 'jiangxi'], rivalPool: buildSeasonRivals({ region: 'jiangxi', humanCharacterId: 'jizhou', seedCharacterId: 'qingyuan' }) })
+    const toChina = finishSeason({
+      progression: jx, humanCharacterId: 'jizhou',
+      standings: [
+        { name: '吉州薄酥', isHuman: true, rank: 1 },
+        { name: '南昌拌粉', isHuman: false, rank: 2 },
+        { name: '九江茶饼', isHuman: false, rank: 3 },
+      ],
+      humanRank: 1, random: seededRandom(11),
+    })
+    expect(toChina.transition).toBe('promoted')
+    expect(toChina.region).toBe('china')
+    expect(toChina.progression.seeds.china).toBe(characterById('jx-nanchang')?.id)
+    expect(toChina.progression.championships.jiangxi).toBe(1)
+
+    const cn = { ...toChina.progression }
+    const toWorld = finishSeason({
+      progression: cn, humanCharacterId: 'jizhou',
+      standings: [
+        { name: '北京烤鸭', isHuman: false, rank: 1 },
+        { name: '吉州薄酥', isHuman: true, rank: 2 },
+        { name: '天津麻花', isHuman: false, rank: 3 },
+      ],
+      humanRank: 2, random: seededRandom(12),
+    })
+    expect(toWorld.transition).toBe('promoted')
+    expect(toWorld.region).toBe('world')
+    expect(toWorld.champion).toBe(false)
+    expect(toWorld.progression.seeds.world).toBe(characterById('cn-beijing')?.id)
+    expect(toWorld.progression.highestRegion).toBe('world')
+
+    const worldProg = toWorld.progression
+    const defend = finishSeason({
+      progression: worldProg, humanCharacterId: 'jizhou',
+      standings: [
+        { name: '吉州薄酥', isHuman: true, rank: 1 },
+        { name: '日本寿司', isHuman: false, rank: 2 },
+        { name: '韩国泡菜', isHuman: false, rank: 3 },
+      ],
+      humanRank: 1, random: seededRandom(13),
+    })
+    expect(defend.transition).toBe('world-champion')
+    expect(defend.region).toBe('world')
+    expect(defend.progression.championships.world).toBe(1)
+    expect(defend.progression.seeds.world).toBe(characterById('w-japan')?.id)
+    expect(defend.progression.rivalPool).toHaveLength(11)
+    expect(defend.progression.rivalPool).toContain('日本寿司')
+
+    const defendSecond = finishSeason({
+      progression: worldProg, humanCharacterId: 'jizhou',
+      standings: [
+        { name: '日本寿司', isHuman: false, rank: 1 },
+        { name: '吉州薄酥', isHuman: true, rank: 2 },
+        { name: '韩国泡菜', isHuman: false, rank: 3 },
+      ],
+      humanRank: 2, random: seededRandom(14),
+    })
+    expect(defendSecond.transition).toBe('world-defended')
+    expect(defendSecond.progression.championships.world).toBe(0)
+
+    const relegated = finishSeason({
+      progression: worldProg, humanCharacterId: 'jizhou',
+      standings: [
+        { name: '日本寿司', isHuman: false, rank: 1 },
+        { name: '韩国泡菜', isHuman: false, rank: 2 },
+        { name: '吉州薄酥', isHuman: true, rank: 3 },
+      ],
+      humanRank: 3, random: seededRandom(15),
+    })
+    expect(relegated.transition).toBe('world-relegated')
+    expect(relegated.region).toBe('china')
+    expect(relegated.progression.region).toBe('china')
+    expect(relegated.progression.relegatedEver).toBe(true)
+    expect(relegated.progression.returnedAfterRelegation).toBe(false)
+    expect(relegated.progression.highestRegion).toBe('world')
+    // 降级后再打回世界：记录「王者归来」
+    const backToWorld = finishSeason({
+      progression: relegated.progression, humanCharacterId: 'jizhou',
+      standings: [
+        { name: '吉州薄酥', isHuman: true, rank: 1 },
+        { name: '北京烤鸭', isHuman: false, rank: 2 },
+        { name: '天津麻花', isHuman: false, rank: 3 },
+      ],
+      humanRank: 1, random: seededRandom(16),
+    })
+    expect(backToWorld.region).toBe('world')
+    expect(backToWorld.progression.returnedAfterRelegation).toBe(true)
+
+    const finalFourth = finishSeason({
+      progression: makeProgression({ region: 'world', highestRegion: 'world', unlockedRegions: ['jian', 'jiangxi', 'china', 'world'] }), humanCharacterId: 'jizhou',
+      standings: [
+        { name: '日本寿司', isHuman: false, rank: 1 },
+        { name: '韩国泡菜', isHuman: false, rank: 2 },
+        { name: '泰国冬阴功', isHuman: false, rank: 3 },
+        { name: '吉州薄酥', isHuman: true, rank: 4 },
+      ],
+      humanRank: 4, random: seededRandom(17),
+    })
+    expect(finalFourth.transition).toBe('world-relegated')
+    expect(finalFourth.region).toBe('china')
+    expect(finalFourth.progression.season).toBe(2)
+  })
+
+  it('中途破产：市级强制重开，省/国/世界各降一级并存下「曾降级」', () => {
+    const expectations = [
+      ['jian', 'jian', false],
+      ['jiangxi', 'jian', true],
+      ['china', 'jiangxi', true],
+      ['world', 'china', true],
+    ] as const
+    for (const [from, target, demoted] of expectations) {
+      const progression = makeProgression({
+        region: from, highestRegion: from === 'jian' ? 'jian' : from,
+        unlockedRegions: ['jian', 'jiangxi', 'china', 'world'].slice(0, ['jian', 'jiangxi', 'china', 'world'].indexOf(from) + 1) as RegionProgression['unlockedRegions'],
+        rivalPool: from === 'jian' ? defaultProgression('jizhou').rivalPool : ['南昌拌粉', '九江茶饼', '景德镇冷粉', '萍乡莲花血鸭', '新余麻辣鸭三件', '鹰潭天师板栗', '赣南脐橙', '宜春松花皮蛋', '抚州南丰蜜桔', '上饶弋阳年糕', '青原土鸡'],
+      })
+      const result = resolveRelegation({ progression, humanCharacterId: 'jizhou', random: seededRandom(21) })
+      expect(result.region).toBe(target)
+      expect(result.demoted).toBe(demoted)
+      expect(result.progression.region).toBe(target)
+      expect(result.progression.season).toBe(2)
+      expect(result.progression.relegatedEver).toBe(demoted || from === 'jian' ? demoted : true)
+      expect(result.notice.length).toBeGreaterThan(0)
+      if (from === 'jian') expect(result.progression.unlockedCharacters).toContain('jizhou')
+    }
+  })
+})
+
+describe('角色解锁与余钱购买', () => {
+  it('unlockCharacters 按姓名或 id 解锁，去重且吉安初始角色不算新解锁', () => {
+    const p = makeProgression()
+    const result = unlockCharacters(p, ['青原土鸡', 'jx-nanchang', '南昌拌粉', '不存在'])
+    expect(result.unlocked.map((c) => c.id)).toEqual(['jx-nanchang'])
+    expect(result.progression.unlockedCharacters).toContain('jx-nanchang')
+    expect(result.progression.unlockedCharacters).toHaveLength(14)
+    const again = unlockCharacters(result.progression, ['jx-nanchang'])
+    expect(again.unlocked).toEqual([])
+    expect(again.progression).toBe(result.progression)
+  })
+
+  it('余钱 = 总资产（余额 + 存入）超过起始资金 1500 元的部分', () => {
+    expect(surplusMoney(1500, 0)).toBe(0)
+    expect(surplusMoney(1700, 0)).toBe(200)
+    expect(surplusMoney(1300, 400)).toBe(200)
+    expect(surplusMoney(100, 0)).toBe(0)
+    expect(surplusMoney(-10, 0)).toBe(0)
+  })
+
+  it('只能买已到达赛区（不含吉安）的未解锁角色，价格固定（省 25 / 国 40 / 世 60），先从存入扣再从余额扣', () => {
+    expect(unlockPriceFor('jx-nanchang')).toBe(25)
+    expect(unlockPriceFor('cn-beijing')).toBe(40)
+    expect(unlockPriceFor('w-japan')).toBe(60)
+    expect(unlockPriceFor('jizhou')).toBe(0)
+    expect(unlockPriceFor('nope')).toBe(0)
+
+    const onlyJian = makeProgression()
+    const unreachable = buyCharacterWithSurplus({ progression: onlyJian, characterId: 'jx-nanchang', balance: 2000, banked: 0 })
+    expect(unreachable.ok).toBe(false)
+    expect(unreachable.error).toContain('还没到达')
+
+    const world = makeProgression({
+      region: 'world', highestRegion: 'world', unlockedRegions: ['jian', 'jiangxi', 'china', 'world'],
+      unlockedCharacters: [...JIAN_CHARACTERS.map((c) => c.id), 'w-japan'],
+    })
+    // 已解锁 / 吉安角色不能买
+    expect(buyCharacterWithSurplus({ progression: world, characterId: 'jizhou', balance: 2000, banked: 0 }).ok).toBe(false)
+    expect(buyCharacterWithSurplus({ progression: world, characterId: 'w-japan', balance: 2000, banked: 0 }).error).toContain('已经解锁')
+
+    // 余钱不足（起始资金 1500，余额 1520 只剩 20 元余钱，不够省级 25 元）
+    const poor = buyCharacterWithSurplus({ progression: world, characterId: 'jx-nanchang', balance: 1520, banked: 0 })
+    expect(poor.ok).toBe(false)
+    expect(poor.error).toContain('余钱不足')
+
+    // 世界赛也能回头买省级图鉴；先从存入扣
+    const buyJx = buyCharacterWithSurplus({ progression: world, characterId: 'jx-nanchang', balance: 1800, banked: 100 })
+    expect(buyJx.ok).toBe(true)
+    expect(buyJx.price).toBe(25)
+    expect(buyJx.banked).toBe(75)
+    expect(buyJx.balance).toBe(1800)
+    expect(buyJx.progression?.unlockedCharacters).toContain('jx-nanchang')
+    expect(collectionProgress(buyJx.progression!, 'jiangxi')).toEqual({ owned: 1, total: 10 })
+
+    // 存入不够扣时再扣余额
+    const buyChina = buyCharacterWithSurplus({ progression: world, characterId: 'cn-beijing', balance: 1700, banked: 20 })
+    expect(buyChina.ok).toBe(true)
+    expect(buyChina.price).toBe(40)
+    expect(buyChina.banked).toBe(0)
+    expect(buyChina.balance).toBe(1680)
+  })
+})
+
+describe('切回已通关赛区重打', () => {
+  it('只允许切到已到达的非当前赛区；未到达 / 当前赛区 / 非法赛区都拒绝', () => {
+    const fresh = makeProgression()
+    expect(canSwitchRegion(fresh, 'jiangxi')).toBe(false)
+    const unreached = switchRegion({ progression: fresh, humanCharacterId: 'jizhou', region: 'jiangxi' })
+    expect(unreached.ok).toBe(false)
+    expect(unreached.error).toContain('还没到达')
+    const same = switchRegion({ progression: fresh, humanCharacterId: 'jizhou', region: 'jian' })
+    expect(same.ok).toBe(false)
+    expect(same.error).toContain('不用切换')
+    const invalid = switchRegion({ progression: fresh, humanCharacterId: 'jizhou', region: 'mars' as RegionId })
+    expect(invalid.ok).toBe(false)
+  })
+
+  it('到达世界后可切回吉安 / 全国重打：新开一季、重建对手池，最高赛区与历史记录保留', () => {
+    const world = makeProgression({
+      region: 'world',
+      season: 4,
+      highestRegion: 'world',
+      unlockedRegions: ['jian', 'jiangxi', 'china', 'world'],
+      seeds: { jiangxi: 'qingyuan', china: 'jx-nanchang', world: 'cn-beijing' },
+      championships: { jian: 1, jiangxi: 1, china: 1, world: 0 },
+      unlockedCharacters: [
+        ...defaultProgression('jizhou').unlockedCharacters,
+        'jx-nanchang',
+        'cn-beijing',
+        'w-japan',
+      ],
+    })
+    expect(canSwitchRegion(world, 'jian')).toBe(true)
+    expect(canSwitchRegion(world, 'world')).toBe(false)
+
+    const back = switchRegion({ progression: world, humanCharacterId: 'jizhou', region: 'jian', random: seededRandom(7) })
+    expect(back.ok).toBe(true)
+    expect(back.region).toBe('jian')
+    expect(back.notice).toContain('吉安赛区')
+    expect(back.notice).toContain('世界赛区')
+    const next = back.progression!
+    expect(next.region).toBe('jian')
+    expect(next.season).toBe(5)
+    expect(next.rivalPool).toHaveLength(12)
+    expect(next.rivalPool).not.toContain('吉州薄酥')
+    expect(next.highestRegion).toBe('world')
+    expect(next.unlockedRegions).toEqual(['jian', 'jiangxi', 'china', 'world'])
+    expect(next.championships).toEqual({ jian: 1, jiangxi: 1, china: 1, world: 0 })
+    expect(next.unlockedCharacters).toEqual(expect.arrayContaining(['jx-nanchang', 'cn-beijing', 'w-japan']))
+    expect(next.returnedAfterRelegation).toBe(false)
+
+    // 再切到全国：对手池 11 位（江西种子南昌拌粉随行），赛季继续 +1
+    const china = switchRegion({ progression: next, humanCharacterId: 'jizhou', region: 'china', random: seededRandom(9) })
+    expect(china.ok).toBe(true)
+    expect(china.notice).toContain('全国赛区')
+    expect(china.progression!.season).toBe(6)
+    expect(china.progression!.rivalPool).toHaveLength(11)
+    expect(china.progression!.rivalPool).toContain('南昌拌粉')
+    expect(china.progression!.rivalPool).not.toContain('吉州薄酥')
+  })
+
+  it('手动切回世界赛不算降级后打回：不触发「王者归来」', () => {
+    const relegated = makeProgression({
+      region: 'china',
+      season: 9,
+      highestRegion: 'world',
+      unlockedRegions: ['jian', 'jiangxi', 'china', 'world'],
+      seeds: { world: 'cn-beijing' },
+      relegatedEver: true,
+      returnedAfterRelegation: false,
+    })
+    const back = switchRegion({ progression: relegated, humanCharacterId: 'jizhou', region: 'world', random: seededRandom(3) })
+    expect(back.ok).toBe(true)
+    expect(back.notice).toContain('切回世界赛区')
+    expect(back.progression!.region).toBe('world')
+    expect(back.progression!.unlockedRegions).toEqual(['jian', 'jiangxi', 'china', 'world'])
+    expect(back.progression!.returnedAfterRelegation).toBe(false)
+    expect(back.progression!.relegatedEver).toBe(true)
+  })
+})

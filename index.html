@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- 360 等双核浏览器强制极速（Chromium）内核；兼容模式（IE）无法运行本页的 ES Module/WebGL -->
+    <meta name="renderer" content="webkit" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="keywords" content="吉安麻将, 推精, 吉安推精, 江西麻将, 单机麻将, 网页麻将, 四人麻将, 3D麻将" />
+    <title>吉安麻将｜吉安推精 · 精致单机</title>
+    <meta name="description" content="吉安推精玩法，四人单机对战 AI。" />
+    <meta name="robots" content="index, follow, max-image-preview:large" />
+    <meta name="application-name" content="吉安麻将" />
+    <meta name="apple-mobile-web-app-title" content="吉安麻将" />
+    <meta name="color-scheme" content="only light" />
+    <meta name="theme-color" content="#102b24" />
+    <link rel="canonical" href="https://mj.example.com/" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="manifest" href="/site.webmanifest" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="zh_CN" />
+    <meta property="og:site_name" content="吉安麻将" />
+    <meta property="og:title" content="吉安麻将｜吉安推精 · 精致单机" />
+    <meta property="og:description" content="吉安推精玩法，四人单机对战 AI。" />
+    <meta property="og:url" content="https://mj.example.com/" />
+    <meta property="og:image" content="https://mj.example.com/social-preview.jpg" />
+    <meta property="og:image:width" content="2529" />
+    <meta property="og:image:height" content="1398" />
+    <meta property="og:image:alt" content="吉安麻将四人推精对局的 3D 麻将桌界面" />
+
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="吉安麻将｜吉安推精 · 精致单机" />
+    <meta name="twitter:description" content="吉安推精玩法，四人单机对战 AI。" />
+    <meta name="twitter:image" content="https://mj.example.com/social-preview.jpg" />
+    <meta name="twitter:image:alt" content="吉安麻将四人推精对局的 3D 麻将桌界面" />
+
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebSite",
+        "name": "吉安麻将",
+        "alternateName": "吉安麻将",
+        "url": "https://mj.example.com/"
+      }
+    </script>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": ["VideoGame", "WebApplication"],
+        "name": "吉安麻将",
+        "alternateName": "吉安麻将",
+        "description": "吉安推精玩法，四人单机对战 AI。",
+        "url": "https://mj.example.com/",
+        "image": "https://mj.example.com/social-preview.jpg",
+        "screenshot": "https://mj.example.com/social-preview.jpg",
+        "applicationCategory": "GameApplication",
+        "applicationSubCategory": "Mahjong game",
+        "operatingSystem": "Any",
+        "browserRequirements": "Requires JavaScript and a modern web browser",
+        "inLanguage": "zh-CN",
+        "softwareVersion": "1.0.0",
+        "isAccessibleForFree": true,
+        "playMode": ["https://schema.org/SinglePlayer", "https://schema.org/MultiPlayer"],
+        "numberOfPlayers": { "@type": "QuantitativeValue", "minValue": 1, "maxValue": 4 },
+        "offers": {
+          "@type": "Offer",
+          "price": 0,
+          "priceCurrency": "CNY"
+        }
+      }
+    </script>
+    <script>
+      // The small bootstrap module can itself fail before its retry UI is wired.
+      window.addEventListener('error', function (event) {
+        if (!(event.target instanceof HTMLScriptElement) || event.target.type !== 'module') return;
+        function showRetry() {
+          var splash = document.getElementById('game-startup');
+          if (!splash) return;
+          splash.querySelector('[role=status]').textContent = '启动文件加载失败';
+          var retry = splash.querySelector('button');
+          retry.hidden = false;
+          retry.onclick = function () { location.reload(); };
+        }
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', showRetry, { once: true });
+        else showRetry();
+      }, true);
+    </script>
+    <style>
+      #game-startup {
+        position: fixed; inset: 0; z-index: 10000; display: grid; place-items: center;
+        margin: 0; padding: 24px; box-sizing: border-box; overflow: auto; color: #ece7d8; text-align: center;
+        background: radial-gradient(ellipse at 38% 32%, #244c40 0%, #112f27 48%, #071a16 100%);
+        font-family: "Microsoft YaHei", "PingFang SC", sans-serif; font-variant-numeric: tabular-nums;
+      }
+      #game-startup section { width: min(100%, 440px); }
+      #game-startup h1 {
+        margin: 0; color: #f4daa0; font: 700 clamp(34px, 6vw, 52px)/1.2 "Noto Serif SC", SimSun, serif;
+        letter-spacing: .14em; text-indent: .14em;
+      }
+      #game-startup progress { display: block; width: 100%; height: 6px; overflow: hidden;
+        appearance: none; border: 0; border-radius: 9px; background: #081c17; color: #e7c779; }
+      #game-startup progress::-webkit-progress-bar { background: #081c17; border-radius: 9px; }
+      #game-startup progress::-webkit-progress-value { background: linear-gradient(90deg,#b99a5b,#f6da95); border-radius: 9px; }
+      #game-startup progress::-moz-progress-bar { background: #e7c779; border-radius: 9px; }
+      #game-startup p { margin: 16px 0 0; font-size: 15px; line-height: 1.5; }
+      #game-startup .startup-intro { color: #c9d8cf; font-size: 14px; line-height: 1.8; text-wrap: balance; }
+      #startup-loading { max-width: 350px; margin: 24px auto 0; }
+      #game-startup small { display: block; min-height: 1.5em; margin-top: 4px; color: #b0c2b9; font-size: 13px; overflow-wrap: anywhere; }
+      #game-startup button { min-height: 44px; margin-top: 16px; padding: 0 24px; border: 1px solid #ccb780;
+        border-radius: 6px; background: #203d32; color: #f4daa0; font: inherit; cursor: pointer; }
+      #game-startup button:hover, #game-startup button:focus-visible { background: #355649; }
+    </style>
+    <noscript><style>#startup-loading { display: none; }</style></noscript>
+  </head>
+  <body>
+    <main id="game-startup">
+      <section aria-labelledby="startup-title">
+        <h1 id="startup-title">吉安麻将</h1>
+        <p class="startup-intro">吉安推精玩法，四人单机对战 AI。</p>
+        <div id="startup-loading" data-nosnippet>
+          <progress aria-label="游戏资源加载进度" value="0" max="100"></progress>
+          <p><span role="status">正在准备游戏资源</span> <span id="startup-percent">0%</span></p>
+          <small id="startup-detail"></small>
+          <button type="button" hidden>重新加载</button>
+        </div>
+        <noscript><p><span data-nosnippet>请启用 JavaScript 后开始游戏。</span></p></noscript>
+      </section>
+    </main>
+    <!-- game-asset-manifest -->
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

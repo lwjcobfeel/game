@@ -1,0 +1,476 @@
+// 「吉安麻将」控制器：人类（Promise+UI 桥）与 AI（纯决策封装）。
+// 决策（做什么）在 jiananAi，回合编排（谁继续、何时继续）在 jiananGame/jiananTurnOrchestrator，
+// 这里把「某个玩家的回合/响应」转换成可执行的命令。
+import type { Meld, TileType } from '../../core/contracts/types'
+import type { ActionPrompt } from '../../core/contracts/gamePort'
+import { type ChiMeld, JIANAN_RULESET } from './jiananRules'
+import type { RuleSet } from '../../core/rules/ruleset'
+import { decideRobKong } from './jiananAi'
+import type { JiananTurnDecision } from './jiananAi'
+import { runJiananAiClaim, runJiananAiTurn } from './jiananAiWorkerClient'
+import { canTuiJingSelfDrawWin } from './tuijingRules'
+import { projectKongBloom } from './kongProjection'
+import { createPendingAction } from '../../shared/runtime/pendingAction'
+import type { OpponentView } from './aiRead'
+import type { PlayStyleTuning } from '../../shared/ai/playStyle'
+
+// ── 动作与上下文类型 ──────────────────────────────────────────────
+
+export type JiananTurnAction =
+  | { kind: 'win' }
+  | { kind: 'added-kong'; meldIndex: number }
+  | { kind: 'concealed-kong'; tile: TileType }
+  | { kind: 'discard'; handIndex: number }
+
+export interface JiananTurnContext {
+  hand: TileType[]
+  melds: Meld[]
+  exposedMelds: number
+  kongBloom: boolean
+  skipDraw: boolean
+  isDealer: boolean
+  jokers: TileType[]
+  visibleTiles?: TileType[]
+  publicTiles?: TileType[]
+  upperLastDiscard?: TileType
+  earlyRound?: boolean
+  /** 剩余牌墙张数（残局节奏用） */
+  wallCount?: number
+  /** 白板等替身牌（推精为空；由回合层按本局规则传入）。 */
+  jokerSubstitutes?: TileType[]
+  /** 自己本局的牌河（推精「博精」判定：牌河里留着打出去的精才算博精）。 */
+  selfDiscards?: TileType[]
+  /** 其余三家公开信息（牌河 + 副露），AI 防守读牌用。 */
+  opponents?: OpponentView[]
+  ruleset?: RuleSet
+}
+
+export interface JiananHuContext {
+  hand: TileType[]
+  exposedMelds: number
+  /** 副露中刻子/杠的数量（推精大七对判断用）。 */
+  exposedTripletMeldCount?: number
+  tile: TileType
+  from: number
+  dihu: boolean
+  jokers: TileType[]
+  canPeng: boolean
+  canGang: boolean
+  chiOptions: ChiMeld[]
+  visibleTiles?: TileType[]
+  jokerSubstitutes?: TileType[]
+  ruleset?: RuleSet
+}
+
+export interface JiananClaimContext {
+  hand: TileType[]
+  exposedMelds: number
+  canPeng: boolean
+  canGang: boolean
+  tile: TileType
+  from: number
+  chiOptions: ChiMeld[]
+  jokers: TileType[]
+  visibleTiles?: TileType[]
+  publicTiles?: TileType[]
+  upperLastDiscard?: TileType
+  earlyRound?: boolean
+  /** 剩余牌墙张数（残局节奏用） */
+  wallCount?: number
+  melds?: Meld[]
+  jokerSubstitutes?: TileType[]
+  selfDiscards?: TileType[]
+  opponents?: OpponentView[]
+  ruleset?: RuleSet
+}
+
+export interface JiananChiContext {
+  hand: TileType[]
+  tile: TileType
+  from: number
+  chiOptions: ChiMeld[]
+  jokers: TileType[]
+  ruleset?: RuleSet
+  exposedMelds?: number
+  melds?: Meld[]
+  visibleTiles?: TileType[]
+  publicTiles?: TileType[]
+  upperLastDiscard?: TileType
+  earlyRound?: boolean
+  wallCount?: number
+  jokerSubstitutes?: TileType[]
+  selfDiscards?: TileType[]
+  opponents?: OpponentView[]
+}
+
+export interface JiananRobKongContext {
+  hand: TileType[]
+  exposedMelds: number
+  tile: TileType
+  from: number
+  jokers: TileType[]
+  ruleset?: RuleSet
+}
+
+export type JiananClaimAction =
+  | { kind: 'gang' }
+  | { kind: 'peng'; discardIndex?: number }
+  | { kind: 'chi'; meld: ChiMeld }
+  | { kind: 'pass' }
+
+export type JiananChiAction = { kind: 'chi'; meld: ChiMeld } | { kind: 'pass' }
+export type JiananHuAction =
+  | { kind: 'win' }
+  | { kind: 'peng' }
+  | { kind: 'gang' }
+  | { kind: 'chi'; meld: ChiMeld }
+  | { kind: 'pass' }
+export type JiananRobKongAction = 'win' | 'pass'
+
+export interface JiananController {
+  requestTurn(ctx: JiananTurnContext): Promise<JiananTurnAction>
+  /** 他家弃牌后询问是否点炮胡（优先级最高） */
+  requestDiscardHu(ctx: JiananHuContext): Promise<JiananHuAction>
+  /** 他家弃牌后询问碰/直杠 */
+  requestClaim(ctx: JiananClaimContext): Promise<JiananClaimAction>
+  /** 弃牌下家询问吃（吃面子在 ctx.chiOptions 中） */
+  requestChi(ctx: JiananChiContext): Promise<JiananChiAction>
+  requestRobKong(ctx: JiananRobKongContext): Promise<JiananRobKongAction>
+  onDiscarded?(): void
+  reset?(): void
+}
+
+interface Ref<T> { value: T }
+
+/** 人类玩家的 UI 桥（与 useGame 内部响应式状态对接） */
+export interface JiananHumanBridge {
+  isTurn: Ref<boolean>
+  canHu: Ref<boolean>
+  canKong: Ref<TileType[]>
+  actionPrompt: Ref<ActionPrompt | null>
+  selectedIndex: Ref<number>
+  drawnThisTurn: Ref<boolean>
+  turnSeconds: Ref<number>
+  activateTurn(): void
+  activateHu(): void
+  activateClaim(): void
+  activateChi(): void
+  activateRobKong(): void
+  deactivate(): void
+}
+
+export interface ThinkDelays {
+  turn: number
+  afterKong: number
+  claim: number
+}
+
+export const JIANAN_AI_DELAYS: ThinkDelays = { turn: 650, afterKong: 550, claim: 500 }
+
+// ── HumanController ────────────────────────────────────────────────
+
+export class JiananHumanController implements JiananController {
+  readonly delays: ThinkDelays = { turn: 0, afterKong: 0, claim: 0 }
+
+  private readonly turnAction = createPendingAction<JiananTurnAction>()
+  private readonly huAction = createPendingAction<JiananHuAction>()
+  private readonly claimAction = createPendingAction<JiananClaimAction>()
+  private readonly chiAction = createPendingAction<JiananChiAction>()
+  private readonly robKongAction = createPendingAction<JiananRobKongAction>()
+
+  constructor(private bridge: JiananHumanBridge) {}
+
+  async requestTurn(ctx: JiananTurnContext): Promise<JiananTurnAction> {
+    this.bridge.isTurn.value = true
+    this.bridge.drawnThisTurn.value = !ctx.skipDraw
+    this.bridge.selectedIndex.value = -1
+    this.bridge.actionPrompt.value = null
+    const ruleset = ctx.ruleset ?? JIANAN_RULESET
+    const jokerSubstitutes = ctx.jokerSubstitutes ?? ['white']
+    const exposedTripletMeldCount = (ctx.melds ?? []).filter((meld) => (
+      meld.type !== 'chi' && meld.type !== 'flower' && !meld.windKong
+    )).length
+    const structuralWin = ruleset.win.isWinningHand(ctx.hand, ctx.exposedMelds, {
+      jokers: ctx.jokers,
+      jokerSubstitutes,
+      exposedTripletMeldCount,
+    })
+    this.bridge.canHu.value = !ctx.skipDraw && structuralWin
+      && canTuiJingSelfDrawWin(ctx.hand, ctx.exposedMelds, ctx.jokers)
+    this.bridge.canKong.value = []
+    this.bridge.activateTurn()
+    return this.turnAction.request()
+  }
+
+  async requestDiscardHu(ctx: JiananHuContext): Promise<JiananHuAction> {
+    this.bridge.actionPrompt.value = {
+      type: 'response',
+      tile: ctx.tile,
+      from: ctx.from,
+      canHu: true,
+      canPeng: ctx.canPeng,
+      canGang: ctx.canGang,
+      chiOptions: ctx.chiOptions,
+    }
+    this.bridge.activateHu()
+    return this.huAction.request()
+  }
+
+  async requestClaim(ctx: JiananClaimContext): Promise<JiananClaimAction> {
+    this.bridge.actionPrompt.value = {
+      type: 'claim',
+      tile: ctx.tile,
+      from: ctx.from,
+      canPeng: ctx.canPeng,
+      canGang: ctx.canGang,
+      chiOptions: ctx.chiOptions,
+    }
+    this.bridge.activateClaim()
+    return this.claimAction.request()
+  }
+
+  async requestChi(ctx: JiananChiContext): Promise<JiananChiAction> {
+    this.bridge.actionPrompt.value = {
+      type: 'chi',
+      tile: ctx.tile,
+      from: ctx.from,
+      chiOptions: ctx.chiOptions,
+    }
+    this.bridge.activateChi()
+    return this.chiAction.request()
+  }
+
+  async requestRobKong(ctx: JiananRobKongContext): Promise<JiananRobKongAction> {
+    this.bridge.actionPrompt.value = { type: 'rob', tile: ctx.tile, from: ctx.from }
+    this.bridge.activateRobKong()
+    return this.robKongAction.request()
+  }
+
+  onDiscarded(): void {
+    this.bridge.drawnThisTurn.value = false
+  }
+
+  reset(): void {
+    this.bridge.deactivate()
+    this.bridge.isTurn.value = false
+    this.bridge.actionPrompt.value = null
+    this.bridge.selectedIndex.value = -1
+    this.bridge.drawnThisTurn.value = false
+    this.turnAction.clear()
+    this.huAction.clear()
+    this.claimAction.clear()
+    this.chiAction.clear()
+    this.robKongAction.clear()
+  }
+
+  // ── resolve 助手（供 jiananHuman 用户操作控制器调用）──
+
+  hasPendingTurn() { return this.turnAction.hasPending() }
+  hasPendingHu() { return this.huAction.hasPending() }
+  hasPendingClaim() { return this.claimAction.hasPending() }
+  hasPendingChi() { return this.chiAction.hasPending() }
+  hasPendingRobKong() { return this.robKongAction.hasPending() }
+
+  resolveDiscard(index: number) {
+    if (!this.turnAction.resolve({ kind: 'discard', handIndex: index })) return
+    this._cleanupTurn()
+  }
+  resolveWin() {
+    if (!this.turnAction.resolve({ kind: 'win' })) return
+    this._cleanupTurn()
+  }
+  resolveAddedKong(meldIndex: number) {
+    if (!this.turnAction.resolve({ kind: 'added-kong', meldIndex })) return
+    this._cleanupTurn()
+  }
+  resolveConcealedKong(tile: TileType) {
+    if (!this.turnAction.resolve({ kind: 'concealed-kong', tile })) return
+    this._cleanupTurn()
+  }
+  resolveHu(action: JiananHuAction) {
+    if (!this.huAction.resolve(action)) return
+    this._cleanupHu()
+  }
+  resolveClaimPeng() {
+    if (!this.claimAction.resolve({ kind: 'peng' })) return
+    this._cleanupClaim()
+  }
+  resolveClaimGang() {
+    if (!this.claimAction.resolve({ kind: 'gang' })) return
+    this._cleanupClaim()
+  }
+  resolveClaimPass() {
+    if (!this.claimAction.resolve({ kind: 'pass' })) return
+    this._cleanupClaim()
+  }
+  resolveClaimChi(meld: ChiMeld) {
+    if (!this.claimAction.resolve({ kind: 'chi', meld })) return
+    this._cleanupClaim()
+  }
+  resolveChi(meld: ChiMeld) {
+    if (!this.chiAction.resolve({ kind: 'chi', meld })) return
+    this._cleanupChi()
+  }
+  resolveChiPass() {
+    if (!this.chiAction.resolve({ kind: 'pass' })) return
+    this._cleanupChi()
+  }
+  resolveRobKongAction(action: JiananRobKongAction) {
+    if (!this.robKongAction.resolve(action)) return
+    this._cleanupRobKong()
+  }
+
+  private _cleanupTurn() {
+    this.bridge.isTurn.value = false
+    this.bridge.deactivate()
+  }
+  private _cleanupHu() {
+    this.bridge.actionPrompt.value = null
+    this.bridge.deactivate()
+  }
+  private _cleanupClaim() {
+    this.bridge.actionPrompt.value = null
+    this.bridge.deactivate()
+  }
+  private _cleanupChi() {
+    this.bridge.actionPrompt.value = null
+    this.bridge.deactivate()
+  }
+  private _cleanupRobKong() {
+    this.bridge.actionPrompt.value = null
+    this.bridge.deactivate()
+  }
+}
+
+// ── AiController ───────────────────────────────────────────────────
+
+export class JiananAiController implements JiananController {
+  constructor(
+    private delays: ThinkDelays = JIANAN_AI_DELAYS,
+    private scheduler: (fn: () => void, ms: number) => void = (fn, ms) => setTimeout(fn, ms),
+    /** 本席位的 AI 调参来源：默认不调参（原版）；单机金额模式下按座位名取对手自带牌风。 */
+    private getStyle: () => PlayStyleTuning | null = () => null,
+  ) {}
+
+  async requestTurn(ctx: JiananTurnContext): Promise<JiananTurnAction> {
+    await this.wait(ctx.kongBloom ? this.delays.afterKong : this.delays.turn)
+    // 决策放到 Web Worker：evaluateHandProgress 的 34 面枚举 × 多个候选在主线程会卡 50–125ms。
+    // 传 rulesetId（可克隆），Worker 内还原规则集；Worker 不可用时自动回主线程同步计算。
+    const decision = await runJiananAiTurn({
+      hand: ctx.hand,
+      melds: ctx.melds,
+      exposedMelds: ctx.exposedMelds,
+      kongBloom: ctx.kongBloom,
+      skipDraw: ctx.skipDraw,
+      jokers: ctx.jokers,
+      visibleTiles: ctx.visibleTiles,
+      publicTiles: ctx.publicTiles,
+      upperLastDiscard: ctx.upperLastDiscard,
+      earlyRound: ctx.earlyRound,
+      wallCount: ctx.wallCount,
+      jokerSubstitutes: ctx.jokerSubstitutes,
+      selfDiscards: ctx.selfDiscards,
+      opponents: ctx.opponents,
+      rulesetId: ctx.ruleset?.id,
+      style: this.getStyle(),
+    }, ctx.ruleset)
+    return this.mapTurn(decision)
+  }
+
+  async requestDiscardHu(ctx: JiananHuContext): Promise<JiananHuAction> {
+    if (ctx.canGang && projectKongBloom({
+      kind: 'discard-gang', hand: ctx.hand, exposedMelds: ctx.exposedMelds,
+      jokers: ctx.jokers, tile: ctx.tile, visibleTiles: ctx.visibleTiles,
+    }).guaranteedKongBloom) return { kind: 'gang' }
+    const ruleset = ctx.ruleset ?? JIANAN_RULESET
+    const jokerSubstitutes = ctx.jokerSubstitutes ?? ['white']
+    return ruleset.win.isWinningHand(
+      [...ctx.hand, ctx.tile],
+      ctx.exposedMelds,
+      {
+        jokers: ctx.jokers,
+        ordinaryJokers: (ctx.jokers.includes(ctx.tile) || jokerSubstitutes.includes(ctx.tile)) ? [ctx.tile] : [],
+        jokerSubstitutes,
+        exposedTripletMeldCount: ctx.exposedTripletMeldCount,
+      },
+    )
+      ? { kind: 'win' }
+      : { kind: 'pass' }
+  }
+
+  async requestClaim(ctx: JiananClaimContext): Promise<JiananClaimAction> {
+    await this.wait(this.delays.claim)
+    const decision = await runJiananAiClaim({
+      hand: ctx.hand,
+      exposedMelds: ctx.exposedMelds,
+      canPeng: ctx.canPeng,
+      canGang: ctx.canGang,
+      tile: ctx.tile,
+      from: ctx.from,
+      chiOptions: ctx.chiOptions,
+      jokers: ctx.jokers,
+      visibleTiles: ctx.visibleTiles,
+      publicTiles: ctx.publicTiles,
+      upperLastDiscard: ctx.upperLastDiscard,
+      earlyRound: ctx.earlyRound,
+      wallCount: ctx.wallCount,
+      jokerSubstitutes: ctx.jokerSubstitutes,
+      selfDiscards: ctx.selfDiscards,
+      opponents: ctx.opponents,
+      rulesetId: ctx.ruleset?.id,
+      style: this.getStyle(),
+    })
+    if (decision.kind === 'gang') return { kind: 'gang' }
+    if (decision.kind === 'peng') return { kind: 'peng', discardIndex: decision.discardIndex }
+    if (decision.kind === 'chi') return { kind: 'chi', meld: decision.meld }
+    return { kind: 'pass' }
+  }
+
+  async requestChi(ctx: JiananChiContext): Promise<JiananChiAction> {
+    await this.wait(this.delays.claim)
+    if (!ctx.chiOptions.length) return { kind: 'pass' }
+    // 吃也用同一套综合评估挑最合适的吃法；不划算就过。
+    const decision = await runJiananAiClaim({
+      hand: ctx.hand,
+      exposedMelds: ctx.exposedMelds ?? 0,
+      canPeng: false,
+      canGang: false,
+      tile: ctx.tile,
+      from: ctx.from,
+      chiOptions: ctx.chiOptions,
+      jokers: ctx.jokers,
+      visibleTiles: ctx.visibleTiles,
+      publicTiles: ctx.publicTiles,
+      upperLastDiscard: ctx.upperLastDiscard,
+      earlyRound: ctx.earlyRound,
+      wallCount: ctx.wallCount,
+      jokerSubstitutes: ctx.jokerSubstitutes,
+      selfDiscards: ctx.selfDiscards,
+      opponents: ctx.opponents,
+      rulesetId: ctx.ruleset?.id,
+      style: this.getStyle(),
+    })
+    if (decision.kind === 'chi') return { kind: 'chi', meld: decision.meld }
+    return { kind: 'pass' }
+  }
+
+  async requestRobKong(ctx: JiananRobKongContext): Promise<JiananRobKongAction> {
+    return decideRobKong({ hand: ctx.hand, exposedMelds: ctx.exposedMelds, tile: ctx.tile, from: ctx.from, jokers: ctx.jokers })
+  }
+
+  onDiscarded(): void {}
+  reset(): void {}
+
+  private mapTurn(decision: JiananTurnDecision): JiananTurnAction {
+    switch (decision.kind) {
+      case 'win': return { kind: 'win' }
+      case 'added-kong': return { kind: 'added-kong', meldIndex: decision.meldIndex }
+      case 'concealed-kong': return { kind: 'concealed-kong', tile: decision.tile }
+      case 'discard': return { kind: 'discard', handIndex: decision.handIndex }
+    }
+  }
+
+  private wait(ms: number): Promise<void> {
+    return new Promise<void>((resolve) => this.scheduler(resolve, ms))
+  }
+}

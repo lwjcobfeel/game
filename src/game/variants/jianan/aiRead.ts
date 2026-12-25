@@ -1,0 +1,298 @@
+// 「吉安推精」本地 AI 的读牌、牌值与节奏评估（纯函数，无 IO，可序列化）。
+//
+// 设计目标：让内置 AI 更积极、更贴近真人打法，且全部计算都能在 Web Worker 里按
+// 可克隆数据（对手牌河/副露、自己的牌河、墙余）完成：
+//   1. 进攻：按向听/进张（含二向听以内的有效进张）+ 形状价值选弃牌；
+//   2. 牌值：推精的德国 ×2 且 +5 底注并入基数、博精 4/2 倍率，折算进候选分；
+//   3. 弃精转德国：手牌有精当万能牌不能胡，只要打掉精后仍听牌/一向听，
+//      就主动弃精去吃博精倍率 / 转成无精或精还原的合法胡牌；
+//   4. 防守：按对手副露数、牌河长度、墙余估威胁，按牌型（中张/幺九/字牌）、已见张数、
+//      对手现物与染手迹象估放炮危险；自己离听牌越远、越到残局越保守，已听牌则只做微调；
+//   5. 番型：七对/十三烂/七星/十三幺的潜力按各自倍数加权，鼓励朝高番做牌。
+import type { Meld, TileType } from '../../core/contracts/types'
+import { HONORS } from '../../core/rules/tiles'
+import type { HandProgress } from '../../shared/ai/handProgress'
+
+const THIRTEEN_ORPHAN_TERMINALS: TileType[] = [
+  'm1', 'm9', 'p1', 'p9', 's1', 's9',
+  'east', 'south', 'west', 'north', 'red', 'green', 'white',
+]
+
+/** 十三烂/七星十三烂潜力：缺陷越少、字牌越齐、精牌越多越接近。 */
+export function shiSanLanPotential(hand: readonly TileType[], jokers: readonly TileType[]) {
+  const jokerSet = new Set(jokers)
+  const natural = hand.filter((tile) => !jokerSet.has(tile))
+  let defects = natural.length - new Set(natural).size
+  for (const suit of ['m', 'p', 's']) {
+    const ranks = natural
+      .filter((tile) => tile.length === 2 && tile[0] === suit)
+      .map((tile) => Number(tile[1]))
+      .sort((a, b) => a - b)
+    for (let index = 1; index < ranks.length; index += 1) {
+      if (ranks[index] - ranks[index - 1] < 3) defects += 1
+    }
+  }
+  const honorsHeld = HONORS.filter((honor) => natural.includes(honor)).length
+  const jokerCount = hand.length - natural.length
+  const honorShortfall = Math.max(0, 7 - honorsHeld)
+  const jokersAfterHonors = Math.max(0, jokerCount - honorShortfall)
+  const defectsAfterJokers = Math.max(0, defects - jokersAfterHonors)
+  if (defectsAfterJokers > 3) return 0
+  return (4 - defectsAfterJokers) * 4 + honorsHeld + jokerCount
+}
+
+/** 十三幺潜力：13 种幺九/字牌持有进度 + 精牌可替补 + 对子可成。 */
+export function thirteenOrphansPotential(hand: readonly TileType[], jokers: readonly TileType[]) {
+  const jokerSet = new Set(jokers)
+  const natural = hand.filter((tile) => !jokerSet.has(tile))
+  const heldKinds = THIRTEEN_ORPHAN_TERMINALS.filter((tile) => natural.includes(tile)).length
+  const jokerCount = hand.length - natural.length
+  const kindsAfterJokers = heldKinds + jokerCount
+  if (kindsAfterJokers < 10) return 0
+  const hasPair = THIRTEEN_ORPHAN_TERMINALS.some((tile) => countTile(natural, tile) >= 2)
+  const pairScore = hasPair || jokerCount >= 2 ? 8 : 0
+  return (kindsAfterJokers - 10) * 3 + pairScore
+}
+
+/** 七对子潜力：已有对子数 + 精牌可补单张成对。 */
+export function sevenPairsPotential(hand: readonly TileType[], jokers: readonly TileType[]) {
+  const jokerSet = new Set(jokers)
+  const counts = new Map<TileType, number>()
+  let jokersInHand = 0
+  for (const tile of hand) {
+    if (jokerSet.has(tile)) jokersInHand += 1
+    else counts.set(tile, (counts.get(tile) ?? 0) + 1)
+  }
+  let pairs = 0
+  let singles = 0
+  counts.forEach((count) => {
+    pairs += Math.floor(count / 2)
+    singles += count % 2
+  })
+  const nearSeven = pairs + Math.min(singles, jokersInHand)
+  if (nearSeven < 5) return 0
+  return nearSeven * 4
+}
+
+/** 对手公开信息：牌河与副露（不含暗手，任何端都可见）。 */
+export interface OpponentView {
+  discards: readonly TileType[]
+  melds: readonly Meld[]
+}
+
+/** 读牌上下文（全部字段可 JSON 克隆，适合 Worker 传输）。 */
+export interface ReadContext {
+  opponents?: readonly OpponentView[]
+  visibleTiles?: readonly TileType[]
+  publicTiles?: readonly TileType[]
+  wallCount?: number
+  selfDiscards?: readonly TileType[]
+}
+
+const SUITED = /^([mps])([1-9])$/
+const TUIJING_TILE_DANGER_SCALE = 15
+
+/** 单张牌的基础放炮危险（中张最危险，字牌/幺九最安全）。 */
+export function tileBaseDanger(tile: TileType): number {
+  const matched = SUITED.exec(tile)
+  if (!matched) return 0.36
+  const rank = Number(matched[2])
+  if (rank >= 4 && rank <= 6) return 1
+  if (rank === 3 || rank === 7) return 0.82
+  if (rank === 2 || rank === 8) return 0.58
+  return 0.4
+}
+
+/** 对手威胁度（0~1）：副露越多、牌河越长、墙越短越像已听牌。 */
+export function opponentThreat(opponent: OpponentView, wallCount = 99): number {
+  const melds = opponent.melds.length
+  const turns = opponent.discards.length
+  let threat = melds >= 3 ? 0.95
+    : melds === 2 ? 0.74
+      : melds === 1 ? 0.45
+        : turns >= 10 ? 0.3
+          : turns >= 6 ? 0.17
+            : 0.06
+  // 门清但牌河很长：可能在憋大牌或已默听。
+  if (melds === 0 && turns >= 9) threat += 0.08
+  if (wallCount <= 16) threat += 0.22
+  else if (wallCount <= 32) threat += 0.12
+  else if (wallCount <= 48) threat += 0.04
+  return Math.min(1, threat)
+}
+
+/** 副露集中的花色（染手嫌疑）；没有明显集中返回 null。 */
+function suitFocus(opponent: OpponentView): { suit: string; honors: boolean } | null {
+  if (opponent.melds.length < 2) return null
+  const counts: Record<string, number> = { m: 0, p: 0, s: 0 }
+  let honors = 0
+  for (const meld of opponent.melds) {
+    const suit = meld.tile[0]
+    if (suit === 'm' || suit === 'p' || suit === 's') counts[suit] += 1
+    else honors += 1
+  }
+  for (const suit of ['m', 'p', 's']) {
+    if (counts[suit] / opponent.melds.length >= 0.7) return { suit, honors: honors > 0 }
+  }
+  return null
+}
+
+function countTile(tiles: readonly TileType[], tile: TileType): number {
+  let count = 0
+  for (const item of tiles) if (item === tile) count += 1
+  return count
+}
+
+function seenCount(tile: TileType, context: ReadContext): number {
+  const publicCount = context.publicTiles ? countTile(context.publicTiles, tile) : 0
+  const visibleCount = context.visibleTiles ? countTile(context.visibleTiles, tile) : 0
+  // 真实对局里 publicTiles ⊂ visibleTiles，取 max 避免重复计数；测试里两者可能分开传。
+  return Math.max(publicCount, visibleCount)
+}
+
+/** 对单个对手的放炮危险率（0~1.3）。 */
+export function dangerRateAgainst(tile: TileType, opponent: OpponentView, context: ReadContext): number {
+  let rate = tileBaseDanger(tile)
+  const seen = seenCount(tile, context)
+  const unseen = Math.max(0, 4 - seen)
+  rate *= unseen === 0 ? 0.12 : 0.3 + 0.7 * (unseen / 4)
+  if (seen >= 3) rate *= 0.25
+  // 对手自己打过的牌（现物）：基本安全，但不是 0（本引擎不判振听）。
+  if (opponent.discards.includes(tile)) rate *= 0.18
+  const focus = suitFocus(opponent)
+  if (focus) {
+    const suit = tile[0]
+    if (suit === 'm' || suit === 'p' || suit === 's') {
+      rate *= suit === focus.suit ? 1.25 : 0.55
+    } else {
+      rate *= focus.honors ? 0.9 : 0.5
+    }
+  }
+  return Math.min(1.3, rate)
+}
+
+/**
+ * 弃一张牌的放炮代价（与 AI 候选分同量纲）。
+ * 一次弃牌最多被一家胡，所以取威胁最大的一家，而不是三家相加。
+ */
+export function discardDanger(tile: TileType, context: ReadContext): number {
+  const opponents = context.opponents ?? []
+  if (!opponents.length) return 0
+  const scale = TUIJING_TILE_DANGER_SCALE
+  const wallCount = context.wallCount ?? 99
+  let worst = 0
+  for (const opponent of opponents) {
+    const threat = opponentThreat(opponent, wallCount)
+    if (threat <= 0) continue
+    worst = Math.max(worst, threat * dangerRateAgainst(tile, opponent, context))
+  }
+  return worst * scale
+}
+
+/** 攻防权重：已听牌轻防守（推）、离听牌越远越保守（弃）、残局加大、早巡减小。 */
+export function dangerWeight(ready: boolean, shanten: number, wallCount?: number): number {
+  let weight = ready ? 0.5 : shanten <= 1 ? 0.85 : 1.25
+  const wall = wallCount ?? 70
+  if (wall <= 24) weight *= 1.3
+  else if (wall > 70) weight *= 0.55
+  return weight
+}
+
+export interface PatternInfo {
+  /** 旧口径特殊牌型潜力（十三烂/七星、十三幺、七对，取最高）。 */
+  specialScore: number
+  /** 按各牌型倍数加权后的价值分（加进候选分）。 */
+  weightedBonus: number
+}
+
+/** 特殊牌型潜力与倍数加权价值（门清才计）。 */
+export function patternPotentialInfo(
+  hand: readonly TileType[],
+  exposedMelds: number,
+  jokers: readonly TileType[],
+): PatternInfo {
+  if (exposedMelds > 0 || hand.length < 8) return { specialScore: 0, weightedBonus: 0 }
+  const wildcards = [...new Set<TileType>([...jokers, 'white'])]
+  const seven = sevenPairsPotential(hand, wildcards)
+  const shan = shiSanLanPotential(hand, wildcards)
+  const orphans = thirteenOrphansPotential(hand, wildcards)
+  const specialScore = Math.max(seven, shan, orphans)
+  // 推精：十三幺 8 番、七星 4 番、十三烂/七对 ×2。
+  const weighted = Math.max(seven * 2, shan * 2, orphans * 8)
+  return { specialScore, weightedBonus: weighted * 0.9 }
+}
+
+/** 推精牌值加成：德国、博精、特殊牌型倍数。 */
+export function handValueBonus(input: {
+  hand: readonly TileType[]
+  jokers: readonly TileType[]
+  selfDiscards?: readonly TileType[]
+  weightedPatternBonus?: number
+}): number {
+  const { hand, jokers, selfDiscards = [], weightedPatternBonus = 0 } = input
+  let bonus = weightedPatternBonus
+  const jokersInHand = hand.filter((tile) => jokers.includes(tile)).length
+  const main = jokers[0]
+  const vice = jokers[1]
+  const mainCount = main ? selfDiscards.filter((tile) => tile === main).length : 0
+  const viceCount = vice ? selfDiscards.filter((tile) => tile === vice).length : 0
+  const multiplier = (4 ** mainCount) * (2 ** viceCount)
+  bonus += Math.min(180, (multiplier - 1) * 16)
+  if (jokersInHand === 0) bonus += 24 // 德国 ×2 且 +5 底注并入基数
+  else if (multiplier === 1) bonus -= 10 // 带精（未还原）：手牌有精当万能牌时不能胡
+  return bonus
+}
+
+/**
+ * 主动弃精奖励：打出手里的精之后，若手牌仍保持听牌/一向听，就给额外分。
+ * 打掉最后一张精（转德国/无精听牌）再加码：手牌有精当万能牌时不能胡，
+ * 弃精既能解除限制、又能拿博精倍率（由 handValueBonus 另算）。
+ */
+export function jokerFloatBonus(input: {
+  handAfter: readonly TileType[]
+  jokers: readonly TileType[]
+  selfDiscardsAfter: readonly TileType[]
+  postShanten: number
+  postReady: boolean
+}): number {
+  const { handAfter, jokers, postShanten, postReady } = input
+  const remainingJokers = handAfter.filter((tile) => jokers.includes(tile)).length
+  if (postReady) return 46 + (remainingJokers === 0 ? 28 : 0)
+  if (postShanten === 1) return 16 + (remainingJokers === 0 ? 12 : 0)
+  return 0
+}
+
+/** 非听牌的牌效分：向听越低越好，再看向听内的有效进张（二向听以内）。 */
+export function progressValue(progress: HandProgress): number {
+  if (progress.shanten <= 0) return 0
+  const base = Math.max(0, 8 - progress.shanten) * 28
+  const ukeire = Math.min(progress.ukeire, 64) * (progress.shanten <= 1 ? 1.2 : 0.5)
+  const remaining = progress.shanten <= 1 ? Math.min(progress.effectiveRemaining, 32) * 0.6 : 0
+  return base + ukeire + remaining
+}
+
+/**
+ * 手牌连接度（形状价值）：对子、相邻/隔张搭子越多越值钱；字牌孤张几乎不值钱。
+ * 用于向听相同或进张相同时的取舍（早巡散手尤其依赖它，避免“留字牌、拆好搭”）。
+ */
+export function shapeValue(hand: readonly TileType[], jokers: readonly TileType[]): number {
+  const protectedTiles = new Set(jokers)
+  let score = 0
+  for (let index = 0; index < hand.length; index += 1) {
+    const tile = hand[index]
+    if (protectedTiles.has(tile)) { score += 2.5; continue }
+    let same = 0
+    for (let other = 0; other < hand.length; other += 1) {
+      if (other !== index && hand[other] === tile && !protectedTiles.has(tile)) same += 1
+    }
+    score += Math.min(same, 2) * 2
+    const matched = SUITED.exec(tile)
+    if (matched) {
+      const suit = matched[1]
+      const rank = Number(matched[2])
+      if (hand.includes(`${suit}${rank - 1}` as TileType) || hand.includes(`${suit}${rank + 1}` as TileType)) score += 2
+      else if (hand.includes(`${suit}${rank - 2}` as TileType) || hand.includes(`${suit}${rank + 2}` as TileType)) score += 0.8
+    }
+  }
+  return score
+}

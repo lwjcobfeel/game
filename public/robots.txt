@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://mj.example.com/sitemap.xml

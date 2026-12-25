@@ -1,0 +1,19 @@
+{
+  "name": "吉安麻将",
+  "short_name": "吉安麻将",
+  "description": "吉安推精玩法，四人单机对战 AI。",
+  "lang": "zh-CN",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#071b14",
+  "theme_color": "#102b24",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
