@@ -343,10 +343,10 @@ const rivalWall = computed(() => buildRivalWall({
   usedRivalNames: activeSavedMatch.value?.usedRivalNames,
   rosterNames: rivalPool.value,
 }))
-/** 牌桌顶栏徽章：还需淘汰多少个对手进入最后三人决赛。 */
+/** 牌桌顶栏徽章：还需淘汰多少个对手进入终局结算（不是另开一场决赛）。 */
 const headerRivalLabel = computed(() => (
   accountProfile.value
-    ? `还差 ${rivalProgress.value.remaining} 个对手进决赛`
+    ? `还差 ${rivalProgress.value.remaining} 个对手 · 进入终局结算`
     : undefined
 ))
 
@@ -838,7 +838,7 @@ function startNewLocalMoneyMatch() {
   bankedRecords.value = [0, 0, 0, 0]
   roundsPlayed.value = [0, 0, 0, 0]
   eliminatedRivals.value = []
-  // 新开一局：本家带当前余额（新赛季即起始资金），三家 AI 带起始余额（无限局，打到破产或进决赛）。
+  // 新开一局：本家带当前余额（新赛季即起始资金），三家 AI 带起始余额（无限局，打到破产或进入终局结算）。
   startGame('east', {
     waitForTableReady,
     scores: [balance, seatBalance, seatBalance, seatBalance],
