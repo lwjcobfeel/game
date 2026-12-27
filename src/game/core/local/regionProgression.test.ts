@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
+  buildSeasonFinalSnapshot,
   buildSeasonRivals,
   buyCharacterWithSurplus,
   canSwitchRegion,
   collectionProgress,
   defaultProgression,
   finishSeason,
+  normalizeLastSeason,
   normalizeProgression,
   resolveRelegation,
   surplusMoney,
@@ -454,5 +456,79 @@ describe('切回已通关赛区重打', () => {
     expect(back.progression!.unlockedRegions).toEqual(['jian', 'jiangxi', 'china', 'world'])
     expect(back.progression!.returnedAfterRelegation).toBe(false)
     expect(back.progression!.relegatedEver).toBe(true)
+  })
+})
+
+describe('最终赛区排名快照', () => {
+  const progression = makeProgression({ region: 'jian', season: 3 })
+  const outcome = {
+    fromRegion: 'jian' as RegionId,
+    region: 'jiangxi' as RegionId,
+    transition: 'promoted' as const,
+    champion: true,
+    rank: 1,
+  }
+  const standings = [
+    { name: '吉州薄酥', isHuman: true, rank: 1, balance: 1200, banked: 0, total: 1200, rounds: 10 },
+    { name: '青原土鸡', isHuman: false, rank: 2, balance: 1000, banked: 100, total: 1100, rounds: 10 },
+    { name: '吉水腐竹', isHuman: false, rank: 3, balance: 980, banked: 0, total: 980, rounds: 10 },
+    { name: '永丰霉鱼', isHuman: false, rank: 4, balance: 900, banked: 0, total: 900, rounds: 10 },
+  ]
+
+  it('决赛四强按名次 1–4、已淘汰按场均净收益排 5 名起、未上场列末尾并可规范化', () => {
+    const snap = buildSeasonFinalSnapshot({
+      progression,
+      outcome,
+      standings,
+      eliminated: [
+        { name: '峡江米粉', total: -50, balance: -50, banked: 0, rounds: 4 },
+        { name: '新干蜜桔', total: 1200, balance: 1000, banked: 200, rounds: 3 },
+      ],
+      at: 123,
+    })
+    expect(snap).toMatchObject({
+      region: 'jian', season: 3, nextRegion: 'jiangxi', transition: 'promoted', humanRank: 1, champion: true, at: 123,
+    })
+    expect(snap.standings.slice(0, 4).map((row) => [row.rank, row.name, row.state, row.inPromotionZone, row.averageNet])).toEqual([
+      [1, '吉州薄酥', 'finalist', true, 20],
+      [2, '青原土鸡', 'finalist', true, 10],
+      [3, '吉水腐竹', 'finalist', false, -2],
+      [4, '永丰霉鱼', 'finalist', false, -10],
+    ])
+    expect(snap.standings.find((row) => row.name === '新干蜜桔')).toMatchObject({ rank: 5, state: 'defeated', averageNet: 66.67 })
+    expect(snap.standings.find((row) => row.name === '峡江米粉')).toMatchObject({ rank: 6, state: 'defeated', averageNet: -262.5 })
+    const unused = snap.standings.filter((row) => row.state === 'unused')
+    expect(unused).toHaveLength(7)
+    expect(unused.every((row) => row.rank === null && row.total === null && row.averageNet === null)).toBe(true)
+    // 规范化后原样保留（用于服务端落档 / 读档 / 大厅回看）
+    expect(normalizeLastSeason(snap)).toEqual(snap)
+    // 随进度规范化时也会保留
+    const normalized = normalizeProgression({ ...progression, lastSeason: snap }, { characterId: 'jizhou', random: seededRandom(7) })
+    expect(normalized.lastSeason).toEqual(snap)
+  })
+
+  it('非法/脏快照被丢弃或夹紧，不影响旧档正常读入', () => {
+    expect(normalizeLastSeason(null)).toBeNull()
+    expect(normalizeLastSeason({ ...outcome })).toBeNull()
+    const valid = buildSeasonFinalSnapshot({ progression, outcome, standings, at: 5 })
+    expect(normalizeLastSeason({ ...valid, humanRank: 9 })).toBeNull()
+    expect(normalizeLastSeason({ ...valid, transition: 'bogus' })).toBeNull()
+    expect(normalizeLastSeason({ ...valid, standings: [] })).toBeNull()
+    expect(normalizeLastSeason({ ...valid, standings: valid.standings.filter((row) => !row.isHuman) })).toBeNull()
+    const cleaned = normalizeLastSeason({
+      ...valid,
+      at: 'oops',
+      standings: [
+        { ...valid.standings[0], averageNet: 'oops', extra: 'drop' },
+        { ...valid.standings[1], rank: 9 }, // finalist 名次越界被丢弃
+        ...valid.standings.slice(2),
+      ],
+    })
+    expect(cleaned).not.toBeNull()
+    expect(cleaned!.at).toBe(0)
+    expect(cleaned!.standings[0].averageNet).toBeNull()
+    expect('extra' in cleaned!.standings[0]).toBe(false)
+    expect(cleaned!.standings.some((row) => row.name === '青原土鸡')).toBe(false)
+    expect(normalizeProgression({ ...progression, lastSeason: { bad: true } }, { characterId: 'jizhou' }).lastSeason).toBeNull()
   })
 })

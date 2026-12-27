@@ -49,9 +49,51 @@ export interface RegionProgression {
   relegatedEver: boolean
   /** 降级后是否又打回过世界赛 */
   returnedAfterRelegation: boolean
+  /** 最近一季的最终赛区排名快照（晋级/留级/降级结算时写入；旧存档为 null） */
+  lastSeason: SeasonFinalSnapshot | null
 }
 
 export type RandomSource = () => number
+
+export type SeasonFinalRowState = 'finalist' | 'defeated' | 'unused'
+
+/** 最终赛区排名的一行：决赛四强按决赛名次，其后是本赛季已淘汰对手（按场均净收益递减排 5 名起）。 */
+export interface SeasonFinalStanding {
+  /** 决赛四强 1–4 名；已淘汰对手从 5 名起顺延；未上场为 null */
+  rank: number | null
+  name: string
+  isHuman: boolean
+  state: SeasonFinalRowState
+  /** 桌上余额（元）；已淘汰者为出局当局结算余额（可为负） */
+  balance: number | null
+  /** 存入（元） */
+  banked: number | null
+  /** 总资产 = 余额 + 存入（元） */
+  total: number | null
+  /** 本赛季出场局数 */
+  rounds: number | null
+  /** 场均净收益 =（总资产 − 起始资金）÷ 出场局数（元/局） */
+  averageNet: number | null
+  /** 是否在前 2 名晋级 / 卫冕区 */
+  inPromotionZone: boolean
+}
+
+/** 刚结束的一季的最终赛区排名快照（随进度保存，晋级结算后与大厅都能回看）。 */
+export interface SeasonFinalSnapshot {
+  /** 刚结束的赛季所在赛区 */
+  region: RegionId
+  /** 刚结束的赛季（第几季） */
+  season: number
+  /** 新赛季将进入的赛区 */
+  nextRegion: RegionId
+  transition: SeasonTransition
+  /** 本家决赛名次（1–4） */
+  humanRank: number
+  champion: boolean
+  /** 结束时间（毫秒时间戳） */
+  at: number
+  standings: SeasonFinalStanding[]
+}
 
 const CHAMPIONSHIP_ZERO: Record<RegionId, number> = { jian: 0, jiangxi: 0, china: 0, world: 0 }
 
@@ -204,6 +246,247 @@ function sanitizeAchievements(raw: unknown): Record<string, number> {
   return result
 }
 
+const SEASON_TRANSITIONS: readonly SeasonTransition[] = [
+  'promoted', 'stayed', 'world-champion', 'world-defended', 'world-relegated', 'relegated',
+]
+const SEASON_FINAL_STATES: readonly SeasonFinalRowState[] = ['finalist', 'defeated', 'unused']
+const MAX_SEASON_FINAL_ROWS = 20
+
+function asSignedInt(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null
+  const numeric = Number(value)
+  if (!Number.isFinite(numeric)) return null
+  return Math.min(1e9, Math.max(-1e9, Math.round(numeric)))
+}
+
+function asNonNegativeInt(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null
+  const numeric = Number(value)
+  if (!Number.isFinite(numeric)) return null
+  return Math.min(1e9, Math.max(0, Math.round(numeric)))
+}
+
+function asAverageNet(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null
+  const numeric = Number(value)
+  if (!Number.isFinite(numeric)) return null
+  return Math.min(1e9, Math.max(-1e9, Math.round(numeric * 100) / 100))
+}
+
+function sanitizeSeasonFinalRow(raw: unknown): SeasonFinalStanding | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const source = raw as Record<string, unknown>
+  const name = typeof source.name === 'string' ? source.name.trim() : ''
+  if (!name || !characterByName(name)) return null
+  const state = SEASON_FINAL_STATES.includes(source.state as SeasonFinalRowState)
+    ? source.state as SeasonFinalRowState
+    : null
+  if (!state) return null
+  const rankRaw = source.rank === null || source.rank === undefined ? null : Number(source.rank)
+  let rank: number | null = null
+  if (rankRaw !== null && Number.isFinite(rankRaw)) {
+    const rounded = Math.floor(rankRaw)
+    if (state === 'finalist') rank = rounded >= 1 && rounded <= 4 ? rounded : null
+    else if (state === 'defeated') rank = rounded >= 1 && rounded <= MAX_SEASON_FINAL_ROWS ? rounded : null
+  }
+  if (state === 'finalist' && rank === null) return null
+  return {
+    rank,
+    name,
+    isHuman: source.isHuman === true,
+    state,
+    balance: asSignedInt(source.balance),
+    banked: asNonNegativeInt(source.banked),
+    total: asSignedInt(source.total),
+    rounds: asNonNegativeInt(source.rounds),
+    averageNet: asAverageNet(source.averageNet),
+    inPromotionZone: state === 'finalist' && rank !== null && rank <= 2,
+  }
+}
+
+/** 规范化存档里的最终赛区排名快照：非法/缺字段/旧档一律返回 null，不抛错。 */
+export function normalizeLastSeason(raw: unknown): SeasonFinalSnapshot | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const source = raw as Record<string, unknown>
+  if (!REGION_IDS.includes(source.region as RegionId)) return null
+  if (!REGION_IDS.includes(source.nextRegion as RegionId)) return null
+  if (!SEASON_TRANSITIONS.includes(source.transition as SeasonTransition)) return null
+  const seasonRaw = Number(source.season)
+  const season = Number.isFinite(seasonRaw) && seasonRaw >= 1 ? Math.min(99999, Math.floor(seasonRaw)) : 0
+  if (!season) return null
+  const rankRaw = Number(source.humanRank)
+  const humanRank = Number.isFinite(rankRaw) ? Math.floor(rankRaw) : 0
+  if (humanRank < 1 || humanRank > 4) return null
+  const atRaw = Number(source.at)
+  const at = Number.isFinite(atRaw) && atRaw >= 0 ? Math.min(9e12, Math.round(atRaw)) : 0
+  if (!Array.isArray(source.standings)) return null
+  const seen = new Set<string>()
+  const standings: SeasonFinalStanding[] = []
+  for (const item of source.standings) {
+    const row = sanitizeSeasonFinalRow(item)
+    if (!row || seen.has(row.name)) continue
+    seen.add(row.name)
+    standings.push(row)
+    if (standings.length >= MAX_SEASON_FINAL_ROWS) break
+  }
+  if (!standings.length || !standings.some((row) => row.isHuman)) return null
+  const order: Record<SeasonFinalRowState, number> = { finalist: 0, defeated: 1, unused: 2 }
+  standings.sort((a, b) => (
+    order[a.state] - order[b.state]
+    || (a.rank ?? 99) - (b.rank ?? 99)
+    || (b.averageNet ?? -Infinity) - (a.averageNet ?? -Infinity)
+  ))
+  return {
+    region: source.region as RegionId,
+    season,
+    nextRegion: source.nextRegion as RegionId,
+    transition: source.transition as SeasonTransition,
+    humanRank,
+    champion: source.champion === true,
+    at,
+    standings,
+  }
+}
+
+export interface SeasonFinalInputStanding {
+  name: string
+  isHuman?: boolean
+  rank: number
+  balance?: number
+  banked?: number
+  total?: number
+  rounds?: number
+  averageNet?: number | null
+}
+
+export interface SeasonFinalInputEliminated {
+  name?: string
+  total?: number
+  balance?: number
+  banked?: number
+  rounds?: number
+}
+
+function resolvedMoney(balance: number | null, banked: number | null, total: number | null): number | null {
+  if (total !== null) return total
+  if (balance !== null && banked !== null) return asSignedInt(balance + banked)
+  return null
+}
+
+/**
+ * 生成刚结束的一季最终赛区排名快照（在 finishRegionSeason 里调用）：
+ * - 决赛四强按 standings 里的决赛名次排 1–4 名（前 2 名在晋级/卫冕区）；
+ * - 已淘汰对手按场均净收益从高到低排 5 名起（无局数记在最后）；
+ * - 还没上场的对手列在末尾（正常打完不会出现）。
+ */
+export function buildSeasonFinalSnapshot(params: {
+  progression: RegionProgression
+  outcome: Pick<SeasonOutcome, 'fromRegion' | 'region' | 'transition' | 'champion' | 'rank'>
+  standings: readonly SeasonFinalInputStanding[]
+  eliminated?: readonly SeasonFinalInputEliminated[]
+  /** 本赛季对手池（默认取 progression.rivalPool） */
+  pool?: readonly string[]
+  at?: number
+}): SeasonFinalSnapshot {
+  const baseline = startingBalance()
+  const seen = new Set<string>()
+  const finalists: SeasonFinalStanding[] = []
+  const finalistInputs = [...params.standings]
+    .map((item) => ({ item, rank: Math.floor(Number(item.rank)) }))
+    .filter(({ rank }) => Number.isFinite(rank) && rank >= 1 && rank <= 4)
+    .sort((a, b) => a.rank - b.rank)
+  for (const { item, rank } of finalistInputs) {
+    const name = typeof item.name === 'string' ? item.name.trim() : ''
+    if (!characterByName(name) || seen.has(name)) continue
+    seen.add(name)
+    const balance = asSignedInt(item.balance)
+    const banked = asNonNegativeInt(item.banked)
+    const rounds = asNonNegativeInt(item.rounds)
+    const total = resolvedMoney(balance, banked, asSignedInt(item.total))
+    let averageNet = asAverageNet(item.averageNet)
+    if (averageNet === null && total !== null && rounds !== null) {
+      averageNet = asAverageNet((total - baseline) / Math.max(1, rounds))
+    }
+    finalists.push({
+      rank,
+      name,
+      isHuman: item.isHuman === true,
+      state: 'finalist',
+      balance,
+      banked,
+      total,
+      rounds,
+      averageNet,
+      inPromotionZone: rank <= 2,
+    })
+  }
+
+  const eliminated: SeasonFinalStanding[] = []
+  for (const item of params.eliminated ?? []) {
+    const name = typeof item.name === 'string' ? item.name.trim() : ''
+    if (!name || !characterByName(name) || seen.has(name)) continue
+    seen.add(name)
+    const balance = asSignedInt(item.balance)
+    const banked = asNonNegativeInt(item.banked)
+    const rounds = asNonNegativeInt(item.rounds)
+    const total = resolvedMoney(balance, banked, asSignedInt(item.total))
+    const averageNet = total !== null && rounds !== null
+      ? asAverageNet((total - baseline) / Math.max(1, rounds))
+      : null
+    eliminated.push({
+      rank: null,
+      name,
+      isHuman: false,
+      state: 'defeated',
+      balance,
+      banked,
+      total,
+      rounds,
+      averageNet,
+      inPromotionZone: false,
+    })
+  }
+  eliminated.sort((a, b) => {
+    if (a.averageNet === null && b.averageNet === null) return (b.total ?? -1e9) - (a.total ?? -1e9)
+    if (a.averageNet === null) return 1
+    if (b.averageNet === null) return -1
+    return b.averageNet - a.averageNet || (b.total ?? 0) - (a.total ?? 0) || a.name.localeCompare(b.name)
+  })
+  let nextRank = finalists.reduce((max, row) => Math.max(max, row.rank ?? 0), 0)
+  for (const row of eliminated) row.rank = ++nextRank
+
+  const pool = params.pool ?? params.progression.rivalPool
+  const unused: SeasonFinalStanding[] = []
+  for (const rawName of pool) {
+    const name = typeof rawName === 'string' ? rawName.trim() : ''
+    if (!name || !characterByName(name) || seen.has(name)) continue
+    seen.add(name)
+    unused.push({
+      rank: null,
+      name,
+      isHuman: false,
+      state: 'unused',
+      balance: null,
+      banked: null,
+      total: null,
+      rounds: null,
+      averageNet: null,
+      inPromotionZone: false,
+    })
+  }
+
+  return {
+    region: params.outcome.fromRegion,
+    season: Math.max(1, Math.floor(Number(params.progression.season) || 1)),
+    nextRegion: params.outcome.region,
+    transition: params.outcome.transition,
+    humanRank: params.outcome.rank,
+    champion: params.outcome.champion,
+    at: params.at ?? Date.now(),
+    standings: [...finalists, ...eliminated, ...unused].slice(0, MAX_SEASON_FINAL_ROWS),
+  }
+}
+
 /** 默认进度：吉安赛区、初始解锁吉安 13 个角色。 */
 export function defaultProgression(humanCharacterId = '', random: RandomSource = Math.random): RegionProgression {
   return {
@@ -219,6 +502,7 @@ export function defaultProgression(humanCharacterId = '', random: RandomSource =
     leaderboardOptOut: false,
     relegatedEver: false,
     returnedAfterRelegation: false,
+    lastSeason: null,
   }
 }
 
@@ -285,6 +569,7 @@ export function normalizeProgression(
     leaderboardOptOut: source.leaderboardOptOut === true,
     relegatedEver: source.relegatedEver === true,
     returnedAfterRelegation: source.returnedAfterRelegation === true,
+    lastSeason: normalizeLastSeason(source.lastSeason),
   }
 }
 

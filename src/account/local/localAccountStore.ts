@@ -15,6 +15,7 @@ import {
   startingBalance,
 } from '../../game/core/local/tableMoney'
 import {
+  buildSeasonFinalSnapshot,
   buyCharacterWithSurplus,
   finishSeason,
   normalizeProgression,
@@ -24,6 +25,9 @@ import {
   unlockCharacters,
   type BuyCharacterResult,
   type RegionProgression,
+  type SeasonFinalInputEliminated,
+  type SeasonFinalInputStanding,
+  type SeasonFinalSnapshot,
   type SeasonOutcome,
   type StandingLike,
 } from '../../game/core/local/regionProgression'
@@ -180,6 +184,8 @@ export interface SeasonFinishResult {
   /** 决赛中击败的对手新解锁的角色 */
   unlocked?: TableCharacter[]
   newAchievements?: string[]
+  /** 刚结束的一季最终赛区排名快照（同步保存在 progression.lastSeason） */
+  lastSeason?: SeasonFinalSnapshot | null
 }
 
 export interface BankruptcyResult {
@@ -283,8 +289,12 @@ export interface LocalAccountStore {
   setCharacter(characterId: string): LocalAuthResult
   /** 结算一局：记局数/胡数/累计输赢（元）/破产次数/通关次数，并更新余额；解锁被击败的角色。 */
   applyRoundOutcome(outcome: LocalRoundOutcome): RoundOutcomeEffects
-  /** 决赛结束：按名次晋级/留级/降级/卫冕，进入新赛季并重建对手池。 */
-  finishRegionSeason(input: { standings: StandingLike[]; humanRank: number }): SeasonFinishResult
+  /** 决赛结束：按名次晋级/留级/降级/卫冕，进入新赛季并重建对手池；同时保存本季最终赛区排名快照。 */
+  finishRegionSeason(input: {
+    standings: Array<StandingLike & Partial<Omit<SeasonFinalInputStanding, 'name' | 'rank'>>>
+    eliminated?: readonly SeasonFinalInputEliminated[]
+    humanRank: number
+  }): SeasonFinishResult
   /** 中途破产：市级强制重开，其余降一级；余额恢复起始资金（1000 元）并清空存档。 */
   handleBankruptcy(): BankruptcyResult
   /**
@@ -501,6 +511,9 @@ function cloneProgression(p: RegionProgression): RegionProgression {
     championships: { ...p.championships },
     unlockedCharacters: [...p.unlockedCharacters],
     achievements: { ...p.achievements },
+    lastSeason: p.lastSeason
+      ? { ...p.lastSeason, standings: p.lastSeason.standings.map((row) => ({ ...row })) }
+      : null,
   }
 }
 
@@ -1209,7 +1222,11 @@ export function createLocalAccountStore(
     return { unlocked: unlockedResult.unlocked, newAchievements: withAchievements.newAchievements }
   }
 
-  function finishRegionSeason(input: { standings: StandingLike[]; humanRank: number }): SeasonFinishResult {
+  function finishRegionSeason(input: {
+    standings: Array<StandingLike & Partial<Omit<SeasonFinalInputStanding, 'name' | 'rank'>>>
+    eliminated?: readonly SeasonFinalInputEliminated[]
+    humanRank: number
+  }): SeasonFinishResult {
     const currentProfile = profile.value
     if (!currentProfile) return { ok: false, error: '请先登录' }
     const humanRank = Math.floor(Number(input.humanRank))
@@ -1221,11 +1238,23 @@ export function createLocalAccountStore(
       humanRank,
       random,
     })
+    const lastSeason = buildSeasonFinalSnapshot({
+      progression: currentProfile.progression,
+      outcome: {
+        fromRegion: season.fromRegion,
+        region: season.region,
+        transition: season.transition,
+        champion: season.champion,
+        rank: season.rank,
+      },
+      standings: input.standings,
+      eliminated: input.eliminated ?? [],
+    })
     const unlockedResult = unlockCharacters(season.progression, season.defeatedNames)
     const withAchievements = collectNewAchievements(unlockedResult.progression, currentProfile.stats)
-    const progression = withAchievements.progression
+    const progression = { ...withAchievements.progression, lastSeason }
     const nextClears = currentProfile.stats.clears + (season.champion ? 1 : 0)
-    // 新赛季重新出发：按起始资金（1000 元）发放、清空本轮存档（角色解锁/图鉴/成就保留）
+    // 新赛季重新出发：按起始资金（1000 元）发放、清空本轮存档（角色解锁/图鉴/成就与上季最终排名保留）
     updateProfile((current) => ({
       ...current,
       balance: startingBalance(),
@@ -1239,6 +1268,7 @@ export function createLocalAccountStore(
       outcome: { ...season, progression },
       unlocked: unlockedResult.unlocked,
       newAchievements: withAchievements.newAchievements,
+      lastSeason,
     }
   }
 

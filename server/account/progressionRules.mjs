@@ -82,6 +82,7 @@ export function defaultProgression(characterId = '', clears = 0) {
     leaderboardOptOut: false,
     relegatedEver: false,
     returnedAfterRelegation: false,
+    lastSeason: null,
   }
 }
 
@@ -115,6 +116,101 @@ function sanitizeAchievements(raw) {
     if (Object.keys(result).length >= MAX_ACHIEVEMENTS) break
   }
   return result
+}
+
+const SEASON_TRANSITIONS = ['promoted', 'stayed', 'world-champion', 'world-defended', 'world-relegated', 'relegated']
+const SEASON_FINAL_STATES = ['finalist', 'defeated', 'unused']
+const MAX_SEASON_FINAL_ROWS = 20
+
+function asSignedInt(value) {
+  if (value === null || value === undefined || value === '') return null
+  const numeric = Number(value)
+  if (!Number.isFinite(numeric)) return null
+  return Math.min(1e9, Math.max(-1e9, Math.round(numeric)))
+}
+
+function asNonNegativeInt(value) {
+  if (value === null || value === undefined || value === '') return null
+  const numeric = Number(value)
+  if (!Number.isFinite(numeric)) return null
+  return Math.min(1e9, Math.max(0, Math.round(numeric)))
+}
+
+function asAverageNet(value) {
+  if (value === null || value === undefined || value === '') return null
+  const numeric = Number(value)
+  if (!Number.isFinite(numeric)) return null
+  return Math.min(1e9, Math.max(-1e9, Math.round(numeric * 100) / 100))
+}
+
+function sanitizeSeasonFinalRow(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const name = typeof raw.name === 'string' ? raw.name.trim() : ''
+  if (!name || !CHARACTER_BY_NAME.has(name)) return null
+  if (!SEASON_FINAL_STATES.includes(raw.state)) return null
+  const state = raw.state
+  const rankRaw = raw.rank === null || raw.rank === undefined ? null : Number(raw.rank)
+  let rank = null
+  if (rankRaw !== null && Number.isFinite(rankRaw)) {
+    const rounded = Math.floor(rankRaw)
+    if (state === 'finalist') rank = rounded >= 1 && rounded <= 4 ? rounded : null
+    else if (state === 'defeated') rank = rounded >= 1 && rounded <= MAX_SEASON_FINAL_ROWS ? rounded : null
+  }
+  if (state === 'finalist' && rank === null) return null
+  return {
+    rank,
+    name,
+    isHuman: raw.isHuman === true,
+    state,
+    balance: asSignedInt(raw.balance),
+    banked: asNonNegativeInt(raw.banked),
+    total: asSignedInt(raw.total),
+    rounds: asNonNegativeInt(raw.rounds),
+    averageNet: asAverageNet(raw.averageNet),
+    inPromotionZone: state === 'finalist' && rank !== null && rank <= 2,
+  }
+}
+
+/** 客户端上传的最终赛区排名快照：只保留合法字段，非法/旧档返回 null（不影响账号其它进度）。 */
+export function normalizeLastSeason(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  if (!REGION_IDS.includes(raw.region) || !REGION_IDS.includes(raw.nextRegion)) return null
+  if (!SEASON_TRANSITIONS.includes(raw.transition)) return null
+  const seasonRaw = Number(raw.season)
+  const season = Number.isFinite(seasonRaw) && seasonRaw >= 1 ? Math.min(99999, Math.floor(seasonRaw)) : 0
+  if (!season) return null
+  const rankRaw = Number(raw.humanRank)
+  const humanRank = Number.isFinite(rankRaw) ? Math.floor(rankRaw) : 0
+  if (humanRank < 1 || humanRank > 4) return null
+  const atRaw = Number(raw.at)
+  const at = Number.isFinite(atRaw) && atRaw >= 0 ? Math.min(9e12, Math.round(atRaw)) : 0
+  if (!Array.isArray(raw.standings)) return null
+  const seen = new Set()
+  const standings = []
+  for (const item of raw.standings) {
+    const row = sanitizeSeasonFinalRow(item)
+    if (!row || seen.has(row.name)) continue
+    seen.add(row.name)
+    standings.push(row)
+    if (standings.length >= MAX_SEASON_FINAL_ROWS) break
+  }
+  if (!standings.length || !standings.some((row) => row.isHuman)) return null
+  const order = { finalist: 0, defeated: 1, unused: 2 }
+  standings.sort((a, b) => (
+    order[a.state] - order[b.state]
+    || (a.rank ?? 99) - (b.rank ?? 99)
+    || (b.averageNet ?? -Infinity) - (a.averageNet ?? -Infinity)
+  ))
+  return {
+    region: raw.region,
+    season,
+    nextRegion: raw.nextRegion,
+    transition: raw.transition,
+    humanRank,
+    champion: raw.champion === true,
+    at,
+    standings,
+  }
 }
 
 /**
@@ -185,6 +281,7 @@ export function normalizeProgressionSnapshot(raw, { characterId = '', clears = 0
     leaderboardOptOut: raw.leaderboardOptOut === true,
     relegatedEver: raw.relegatedEver === true,
     returnedAfterRelegation: raw.returnedAfterRelegation === true,
+    lastSeason: normalizeLastSeason(raw.lastSeason),
   }
 }
 
@@ -197,6 +294,9 @@ export function cloneProgression(progression) {
     championships: { ...progression.championships },
     unlockedCharacters: [...progression.unlockedCharacters],
     achievements: { ...progression.achievements },
+    lastSeason: progression.lastSeason
+      ? { ...progression.lastSeason, standings: progression.lastSeason.standings.map((row) => ({ ...row })) }
+      : null,
   }
 }
 

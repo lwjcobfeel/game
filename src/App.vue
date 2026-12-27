@@ -6,6 +6,7 @@ import OrientationGate from './components/shell/OrientationGate.vue'
 import GameTableHud from './components/table/GameTableHud.vue'
 import LobbyView from './components/lobby/LobbyView.vue'
 import LobbySettingsDialog from './components/lobby/LobbySettingsDialog.vue'
+import SeasonFinalDialog from './components/lobby/SeasonFinalDialog.vue'
 import SettlementOverlay from './components/settlement/SettlementOverlay.vue'
 import ReplayListView from './components/replay/ReplayListView.vue'
 import { useJiananGame } from './game/variants/jianan/jiananGame'
@@ -32,7 +33,7 @@ import {
 } from './game/core/local/tableCharacters'
 import { buildRivalWall } from './game/core/local/rivalProfiles'
 import { achievementById } from './game/core/local/achievements'
-import { RELEGATION_TARGET, type RegionProgression } from './game/core/local/regionProgression'
+import { RELEGATION_TARGET, type RegionProgression, type SeasonFinalSnapshot } from './game/core/local/regionProgression'
 import {
   normalizeHandSeed,
   normalizeHandSnapshot,
@@ -233,6 +234,11 @@ const eliminatedRivals = ref<EliminatedRival[]>([])
 const localClearNotice = ref('')
 /** 大厅提示条：晋级 / 降级 / 卫冕 / 新解锁与成就（点 × 关闭）。 */
 const lobbyNotice = ref('')
+/** 刚结束的一季最终赛区排名：决赛结算后待查看，点「查看最终赛区排名」/「继续」时弹出，而不是直接重开。 */
+const pendingSeasonFinal = ref<SeasonFinalSnapshot | null>(null)
+const seasonFinalOpen = ref(false)
+/** 结算面板主按钮文案：有待查看的赛季最终排名时改为「查看最终赛区排名」。 */
+const settlementNextLabel = computed(() => (pendingSeasonFinal.value ? '查看最终赛区排名' : ''))
 
 /** 四赛区进度（吉安 → 江西 → 全国 → 世界）；未登录时为 null。 */
 const progression = computed<RegionProgression | null>(() => accountProfile.value?.progression ?? null)
@@ -304,6 +310,7 @@ function switchRegionFromLobby(region: RegionId) {
   eliminatedRivals.value = []
   currentHandSeed.value = null
   localClearNotice.value = ''
+  pendingSeasonFinal.value = null
   const rewardText = formatRewards([], result.newAchievements ?? [])
   lobbyNotice.value = rewardText ? `${result.notice ?? ''}　${rewardText}` : result.notice ?? ''
 }
@@ -670,11 +677,24 @@ function handleLocalRoundSettled(settled: RoundResult) {
     const standings = outcome.standings
     const humanStanding = standings.find((item) => item.isHuman)
     const humanRank = humanStanding?.rank ?? standings.length
-    // 赛区结算：晋级 / 留级 / 卫冕 / 降级，解锁被击败对手，刷新成就，余额回到起始资金并清空存档。
+    const seasonEliminated = [...eliminatedRivals.value, ...(outcome.eliminated ?? [])]
+    // 赛区结算：晋级 / 留级 / 卫冕 / 降级，解锁被击败对手，刷新成就，余额回到起始资金并清空存档；
+    // 同时把本季最终赛区排名快照写进进度，供结算面板「查看最终赛区排名」与大厅回看（不再只是单纯重开）。
     const finish = localAccountStore.finishRegionSeason({
-      standings: standings.map((item) => ({ name: item.name, isHuman: item.isHuman, rank: item.rank })),
+      standings: standings.map((item) => ({
+        name: item.name,
+        isHuman: item.isHuman,
+        rank: item.rank,
+        balance: item.balance,
+        banked: item.banked,
+        total: item.total,
+        rounds: item.rounds,
+        averageNet: item.averageNet,
+      })),
+      eliminated: seasonEliminated,
       humanRank,
     })
+    pendingSeasonFinal.value = finish.lastSeason ?? localAccountStore.current.value?.progression.lastSeason ?? null
     const current = localAccountStore.current.value
     const nextPool = current?.progression.rivalPool ?? rivalPool.value
     const freshRoster = normalizeRivalRoster(undefined, [], humanName, nextPool)
@@ -915,6 +935,8 @@ async function logoutLocalAccount() {
   currentHandSeed.value = null
   localClearNotice.value = ''
   lobbyNotice.value = ''
+  pendingSeasonFinal.value = null
+  seasonFinalOpen.value = false
 }
 
 function startGameWithAudio() {
@@ -923,6 +945,8 @@ function startGameWithAudio() {
     applyAppUpdateNow()
     return
   }
+  pendingSeasonFinal.value = null
+  seasonFinalOpen.value = false
   const saved = activeSavedMatch.value
   // 有未打完的存档且未破产：点「开始游戏」直接接着上次对局进入牌桌；
   // 要重开新一轮，走设置里的「重置本轮进度」清档后再点开始。
@@ -936,11 +960,16 @@ function startGameWithAudio() {
   startNewLocalMoneyMatch()
 }
 
-/** 结算面板的「继续」：本家已破产时直接回大厅（只能重新开始）。 */
+/** 结算面板的「继续 / 查看最终赛区排名」：决赛结束后先看本季最终排名，确认后再开新赛季。 */
 function handleNextRound() {
   // 新版本已就绪：本局已结算并落盘，先刷新到新构建，避免旧页面继续按旧口径写档。
   if (updateReady.value) {
     applyAppUpdateNow()
+    return
+  }
+  if (pendingSeasonFinal.value) {
+    resultVisible.value = false
+    seasonFinalOpen.value = true
     return
   }
   if (localBroke.value) {
@@ -950,8 +979,28 @@ function handleNextRound() {
   nextRound()
 }
 
+/** 最终赛区排名面板：进入新赛季（开新一季第一局）。 */
+function handleSeasonFinalContinue() {
+  if (updateReady.value) {
+    applyAppUpdateNow()
+    return
+  }
+  seasonFinalOpen.value = false
+  pendingSeasonFinal.value = null
+  nextRound()
+}
+
+/** 最终赛区排名面板：先回大厅（本季排名随时可在大厅赛区路线回看）。 */
+function handleSeasonFinalLobby() {
+  seasonFinalOpen.value = false
+  pendingSeasonFinal.value = null
+  handleReturnToLobby()
+}
+
 /** 结算面板的「回大厅」：有新版本时先刷新，再回到新版本大厅。 */
 function handleReturnToLobby() {
+  pendingSeasonFinal.value = null
+  seasonFinalOpen.value = false
   if (updateReady.value) {
     applyAppUpdateNow()
     return
@@ -1208,10 +1257,18 @@ function changeTableTheme(theme: TableThemeName) {
         :reentry-total="pendingReentry?.total ?? 0"
         :reentry-banked-after="pendingReentry?.banked ?? 0"
         :settlement-notice="localClearNotice"
+        :next-label="settlementNextLabel"
         @next-round="handleNextRound"
         @return-to-lobby="handleReturnToLobby"
         @reenter="handleReenterFromSettlement"
         @abandon-reentry="handleAbandonReentry"
+      />
+      <SeasonFinalDialog
+        :open="seasonFinalOpen"
+        :snapshot="pendingSeasonFinal"
+        can-continue
+        @close="handleSeasonFinalLobby"
+        @continue="handleSeasonFinalContinue"
       />
       <ReplayListView
         v-model:open="replayOpen"

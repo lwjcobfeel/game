@@ -6,6 +6,7 @@ import RivalProgressCard from './RivalProgressCard.vue'
 import RegionCollectionDialog from './RegionCollectionDialog.vue'
 import AchievementWallDialog from './AchievementWallDialog.vue'
 import SeasonStandingsDialog from './SeasonStandingsDialog.vue'
+import SeasonFinalDialog from './SeasonFinalDialog.vue'
 import LeaderboardDialog from './LeaderboardDialog.vue'
 import type { RivalProgress } from '../../game/core/local/tableMoney'
 import type { RivalWallItem } from '../../game/core/local/rivalProfiles'
@@ -97,8 +98,23 @@ function regionReached(id: RegionId): boolean {
 }
 const collectionOpen = ref(false)
 const standingsOpen = ref(false)
+const lastSeasonOpen = ref(false)
 const achievementOpen = ref(false)
 const leaderboardOpen = ref(false)
+/** 上一季最终赛区排名快照（晋级/留级/降级结算时写入；旧账号没有则为 null）。 */
+const lastSeason = computed(() => props.progression?.lastSeason ?? null)
+const lastSeasonLabel = computed(() => {
+  const snap = lastSeason.value
+  if (!snap) return ''
+  const nextName = REGIONS[snap.nextRegion].name
+  let outcome = '留级'
+  if (snap.transition === 'promoted') outcome = `晋级${nextName}`
+  else if (snap.transition === 'world-champion') outcome = '世界冠军'
+  else if (snap.transition === 'world-defended') outcome = '卫冕'
+  else if (snap.transition === 'world-relegated') outcome = `降级${nextName}`
+  else if (snap.transition === 'relegated') outcome = `降级${nextName}`
+  return `${REGIONS[snap.region].label} · 第 ${snap.season} 季 · 第 ${snap.humanRank} 名 · ${outcome}`
+})
 /** 待确认切回的已通关赛区（点赛区路线里的 ↺ 打开确认框）。 */
 const pendingRegion = ref<RegionId | null>(null)
 const highestRegion = computed<RegionId>(() => props.progression?.highestRegion ?? currentRegion.value)
@@ -199,6 +215,14 @@ const abandonReentryHint = computed(() => currentRegion.value === 'jian'
             </ol>
             <div class="region-links">
               <span v-if="hasReplayable" class="region-replay-tip">点 ↺ 可回已通关赛区重打</span>
+              <button
+                v-if="lastSeason"
+                type="button"
+                class="region-link region-link-final"
+                data-testid="open-last-season"
+                :title="`查看上季最终赛区排名（${lastSeasonLabel}）`"
+                @click="lastSeasonOpen = true"
+              >上季 {{ lastSeasonLabel }}</button>
               <button type="button" class="region-link" data-testid="open-standings" @click="standingsOpen = true">赛区排名</button>
               <button type="button" class="region-link" data-testid="open-collection" @click="collectionOpen = true">角色图鉴</button>
               <button type="button" class="region-link" data-testid="open-achievements" @click="achievementOpen = true">成就墙</button>
@@ -306,6 +330,7 @@ const abandonReentryHint = computed(() => currentRegion.value === 'jian'
     </Teleport>
 
     <SeasonStandingsDialog :open="standingsOpen" @close="standingsOpen = false" />
+    <SeasonFinalDialog :open="lastSeasonOpen" :snapshot="lastSeason" @close="lastSeasonOpen = false" />
     <RegionCollectionDialog :open="collectionOpen" @close="collectionOpen = false" />
     <AchievementWallDialog :open="achievementOpen" @close="achievementOpen = false" />
     <LeaderboardDialog :open="leaderboardOpen" @close="leaderboardOpen = false" />
@@ -511,6 +536,13 @@ const abandonReentryHint = computed(() => currentRegion.value === 'jian'
   cursor: pointer;
 }
 .region-link:hover { border-color: #dfbd68; color: #fff3d2; }
+.region-link-final {
+  border-color: rgba(240, 210, 131, .68);
+  background: linear-gradient(135deg, rgba(120, 92, 34, .55), rgba(15, 42, 29, .7));
+  color: #ffe3a0;
+  font-weight: 700;
+}
+.region-link-final:hover { border-color: #ffe3a0; box-shadow: 0 0 12px rgba(223, 189, 104, .25); }
 .lobby-notice {
   display: flex;
   align-items: flex-start;

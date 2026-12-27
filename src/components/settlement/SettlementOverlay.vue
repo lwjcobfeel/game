@@ -44,6 +44,8 @@ interface Props {
   reentryBankedAfter?: number
   /** 单机金额模式的结算提示（如三家 AI 重新洗牌、通关一次）。 */
   settlementNotice?: string
+  /** 「继续」按钮文案替换（决赛结束时改为「查看最终赛区排名」）。 */
+  nextLabel?: string
 }
 
 const props = defineProps<Props>()
@@ -343,9 +345,9 @@ const relativeSeat = computed<0 | 1 | 2 | 3>(() => {
                 title="退出回大厅，未打完的进度会自动保存"
                 @click="$emit('returnToLobby')"
               >退出</button>
-              <button @click="continueFromRound">
+              <button @click="continueFromRound" data-testid="settlement-continue">
                 <template v-if="isLastRound">查看最终排名</template>
-                <template v-else>继续</template>
+                <template v-else>{{ nextLabel || '继续' }}</template>
               </button>
             </template>
           </div>

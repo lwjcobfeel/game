@@ -114,6 +114,7 @@ test('register creates a 1000 元 (1 元场起始资金) / 1 元底注 account w
       leaderboardOptOut: false,
       relegatedEver: false,
       returnedAfterRelegation: false,
+      lastSeason: null,
     },
     createdAt: result.body.profile.createdAt,
     lastLoginAt: result.body.profile.lastLoginAt,
@@ -764,4 +765,62 @@ test('eliminated detail is kept; legacy snapshots cannot downgrade or drop verif
     { name: '永丰霉鱼', total: -17, balance: -17, banked: 0, rounds: 9 },
     { name: '吉水腐竹', total: -4, balance: -4, banked: 0, rounds: 6 },
   ])
+})
+
+test('lastSeason final standings snapshot is sanitized, persisted with progression, and invalid snapshots become null', async () => {
+  const { service, store } = await makeService()
+  const reg = await service.register({ username: '赛季快照', password: 'abcd1234' })
+  const base = reg.body.profile
+  const snapshot = {
+    region: 'jian',
+    season: 1,
+    nextRegion: 'jiangxi',
+    transition: 'promoted',
+    humanRank: 1,
+    champion: true,
+    at: 1700000000123,
+    extra: 'drop-me',
+    standings: [
+      { rank: 1, name: '吉州薄酥', isHuman: true, state: 'finalist', balance: 1200, banked: 0, total: 1200, rounds: 10, averageNet: 20, inPromotionZone: true, extra: 'drop' },
+      { rank: 2, name: '青原土鸡', isHuman: false, state: 'finalist', balance: 1000, banked: 100, total: 1100, rounds: 10, averageNet: 10, inPromotionZone: false },
+      { rank: 5, name: '峡江米粉', isHuman: false, state: 'defeated', balance: -50, banked: 0, total: -50, rounds: 4, averageNet: -262.5, inPromotionZone: true },
+      { rank: 9, name: '青原土鸡', isHuman: false, state: 'finalist', balance: 1, banked: 0, total: 1, rounds: 1, averageNet: 1 },
+      { rank: 1, name: '不存在的人', isHuman: false, state: 'finalist', balance: 1, banked: 0, total: 1, rounds: 1, averageNet: 1 },
+    ],
+  }
+  const saved = service.saveProfile('赛季快照', base.rev, {
+    balance: 1000, characterId: 'jizhou', baseAmount: 1, stats: base.stats, savedMatch: null,
+    progression: {
+      ...base.progression,
+      region: 'jiangxi', season: 2, highestRegion: 'jiangxi', unlockedRegions: ['jian', 'jiangxi'],
+      rivalPool: ['南昌拌粉', '九江茶饼', '景德镇冷粉', '萍乡莲花血鸭', '新余麻辣鸭三件', '鹰潭天师板栗', '赣南脐橙', '宜春松花皮蛋', '抚州南丰蜜桔', '上饶弋阳年糕', '青原土鸡'],
+      lastSeason: snapshot,
+    },
+  })
+  assert.equal(saved.status, 200)
+  const last = saved.body.profile.progression.lastSeason
+  assert.equal(last.region, 'jian')
+  assert.equal(last.season, 1)
+  assert.equal(last.nextRegion, 'jiangxi')
+  assert.equal(last.transition, 'promoted')
+  assert.equal(last.humanRank, 1)
+  assert.equal(last.champion, true)
+  assert.equal(last.at, 1700000000123)
+  assert.equal('extra' in last, false)
+  assert.deepEqual(last.standings.map((row) => [row.rank, row.name, row.state, row.inPromotionZone]), [
+    [1, '吉州薄酥', 'finalist', true],
+    [2, '青原土鸡', 'finalist', true],
+    [5, '峡江米粉', 'defeated', false],
+  ])
+  assert.equal('extra' in last.standings[0], false)
+  assert.equal(store.getAccount('赛季快照').progression.lastSeason.standings.length, 3)
+
+  // 再保存一次：非法快照被丢弃为 null，不影响其它进度
+  const savedBad = service.saveProfile('赛季快照', saved.body.profile.rev, {
+    balance: 1000, characterId: 'jizhou', baseAmount: 1, stats: saved.body.profile.stats, savedMatch: null,
+    progression: { ...saved.body.profile.progression, lastSeason: { ...snapshot, humanRank: 9 } },
+  })
+  assert.equal(savedBad.status, 200)
+  assert.equal(savedBad.body.profile.progression.lastSeason, null)
+  assert.equal(savedBad.body.profile.progression.region, 'jiangxi')
 })

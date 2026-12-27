@@ -1019,10 +1019,14 @@ describe('localAccountStore（云端账号）', () => {
     store.saveMatchProgress(savedMatch())
     const finish = store.finishRegionSeason({
       standings: [
-        { name: '吉州薄酥', isHuman: true, rank: 1 },
-        { name: '青原土鸡', isHuman: false, rank: 2 },
-        { name: '吉水腐竹', isHuman: false, rank: 3 },
-        { name: '永丰霉鱼', isHuman: false, rank: 4 },
+        { name: '吉州薄酥', isHuman: true, rank: 1, balance: 1200, banked: 0, total: 1200, rounds: 10, averageNet: 20 },
+        { name: '青原土鸡', isHuman: false, rank: 2, balance: 1000, banked: 100, total: 1100, rounds: 10, averageNet: 10 },
+        { name: '吉水腐竹', isHuman: false, rank: 3, balance: 980, banked: 0, total: 980, rounds: 10, averageNet: -2 },
+        { name: '永丰霉鱼', isHuman: false, rank: 4, balance: 900, banked: 0, total: 900, rounds: 10, averageNet: -10 },
+      ],
+      eliminated: [
+        { name: '峡江米粉', total: -50, balance: -50, banked: 0, rounds: 4 },
+        { name: '新干蜜桔', total: 1200, balance: 1000, banked: 200, rounds: 3 },
       ],
       humanRank: 1,
     })
@@ -1041,6 +1045,24 @@ describe('localAccountStore（云端账号）', () => {
     expect(finish.unlocked).toEqual([])
     expect(profile.progression.achievements['champion-jian']).toBeGreaterThan(0)
     expect(profile.progression.achievements['first-promotion']).toBeGreaterThan(0)
+    // 本季最终赛区排名快照：决赛四强按名次 1–4，已淘汰对手按场均净收益排 5 名起，未上场列末尾
+    const snap = finish.lastSeason!
+    expect(snap).toMatchObject({
+      region: 'jian',
+      season: 1,
+      nextRegion: 'jiangxi',
+      transition: 'promoted',
+      humanRank: 1,
+      champion: true,
+    })
+    expect(snap.standings.slice(0, 2).map((row) => [row.rank, row.name, row.state, row.inPromotionZone])).toEqual([
+      [1, '吉州薄酥', 'finalist', true],
+      [2, '青原土鸡', 'finalist', true],
+    ])
+    expect(snap.standings.find((row) => row.name === '新干蜜桔')).toMatchObject({ rank: 5, state: 'defeated', averageNet: 66.67 })
+    expect(snap.standings.find((row) => row.name === '峡江米粉')).toMatchObject({ rank: 6, state: 'defeated', averageNet: -262.5 })
+    expect(snap.standings.filter((row) => row.state === 'unused').every((row) => row.rank === null && row.total === null)).toBe(true)
+    expect(profile.progression.lastSeason).toEqual(snap)
   })
 
   it('applyRoundOutcome unlocks defeated rivals and 精牌 achievements; bankruptcy demotes with starting balance', async () => {
