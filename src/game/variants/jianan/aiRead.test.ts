@@ -143,6 +143,25 @@ describe('aiRead 牌值与博精', () => {
     expect(far).toBe(0)
   })
 
+  it('有两张精时弃一张精的奖励调高（剩一张精仍加码，但低于打掉最后一张精的德国加成）', () => {
+    const lastJokerReady = jokerFloatBonus({
+      handAfter: ['m1'], jokers: JOKERS,
+      selfDiscardsAfter: ['s8', 's8'], postShanten: 0, postReady: true,
+    })
+    const twoJokersReady = jokerFloatBonus({
+      handAfter: ['s8', 'm1'], jokers: JOKERS,
+      selfDiscardsAfter: ['s8'], postShanten: 0, postReady: true,
+    })
+    const twoJokersNear = jokerFloatBonus({
+      handAfter: ['s8', 'm1'], jokers: JOKERS,
+      selfDiscardsAfter: ['s8'], postShanten: 1, postReady: false,
+    })
+    expect(twoJokersReady).toBe(66)
+    expect(twoJokersNear).toBe(26)
+    expect(lastJokerReady).toBe(74)
+    expect(twoJokersReady).toBeLessThan(lastJokerReady)
+  })
+
   })
 
 describe('aiRead 牌效与牌型', () => {

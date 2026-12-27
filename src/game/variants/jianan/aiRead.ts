@@ -263,6 +263,8 @@ export function handValueBonus(input: {
  * 主动弃精奖励：打出手里的精之后，若手牌仍保持听牌/一向听，就给额外分。
  * 打掉最后一张精（转德国/无精听牌）再加码：手牌有精当万能牌时不能胡，
  * 弃精既能解除限制、又能拿博精倍率（由 handValueBonus 另算）。
+ * 原本有两张及以上精（弃一张后手里还剩精）时也提高奖励：避免抱着多张精迟迟不打，
+ * 早一张弃精才能朝精还原/德国方向推进；但略低于打掉最后一张精的德国加成。
  */
 export function jokerFloatBonus(input: {
   handAfter: readonly TileType[]
@@ -273,8 +275,8 @@ export function jokerFloatBonus(input: {
 }): number {
   const { handAfter, jokers, postShanten, postReady } = input
   const remainingJokers = handAfter.filter((tile) => jokers.includes(tile)).length
-  if (postReady) return 46 + (remainingJokers === 0 ? 28 : 0)
-  if (postShanten === 1) return 16 + (remainingJokers === 0 ? 12 : 0)
+  if (postReady) return 46 + (remainingJokers === 0 ? 28 : 20)
+  if (postShanten === 1) return 16 + (remainingJokers === 0 ? 12 : 10)
   return 0
 }
 
