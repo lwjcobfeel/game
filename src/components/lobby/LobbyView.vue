@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import LobbyAmbient from './LobbyAmbient.vue'
 import AccountStatsCard from './AccountStatsCard.vue'
 import RivalProgressCard from './RivalProgressCard.vue'
 import RegionCollectionDialog from './RegionCollectionDialog.vue'
@@ -139,6 +140,7 @@ const abandonReentryHint = computed(() => currentRegion.value === 'jian'
 
 <template>
   <section class="lobby">
+    <LobbyAmbient />
     <header class="lobby-brand">
       <p class="eyebrow">JIAN MAHJONG COLLECTIONS</p>
       <h1>吉安<span>麻将</span></h1>
@@ -623,5 +625,96 @@ const abandonReentryHint = computed(() => currentRegion.value === 'jian'
   .region-steps li { padding: 1px 6px 1px 2px; }
   .region-replay-tip { display: none; }
   .region-links .region-link { font-size: 10.5px; padding: 2px 6px; }
+}
+
+/* ── 大厅氛围点缀：背景光尘层之上的鎏金流光 / 扫光 / 外发光，全部不接收指针事件 ── */
+.lobby > .lobby-brand,
+.lobby > .lobby-layout {
+  position: relative;
+  z-index: 1;
+}
+
+/* 题头「世界麻将争霸赛」：高光带叠在原有纵向金色渐变上，周期性从左扫到右 */
+.lobby-title-core strong {
+  background-image:
+    linear-gradient(105deg, transparent 38%, rgba(255, 252, 233, .9) 50%, transparent 62%),
+    linear-gradient(180deg, #fff7dd 0%, #f7dc96 46%, #d9a946 80%, #b8852f 100%);
+  background-size: 240% 100%, 100% 100%;
+  background-repeat: no-repeat;
+  background-position: 100% 0, 0 0;
+  animation: lobby-title-shine 7s ease-in-out infinite;
+}
+@keyframes lobby-title-shine {
+  0%, 16% { background-position: 100% 0, 0 0; }
+  62%, 100% { background-position: -100% 0, 0 0; }
+}
+
+/* 信息卡上沿：一道呼吸的细金线 */
+.lobby-card {
+  position: relative;
+}
+.lobby-card::before {
+  content: '';
+  position: absolute;
+  top: -1px;
+  left: 14%;
+  right: 14%;
+  height: 1px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--theme-accent) 88%, #fff) 50%, transparent);
+  opacity: .5;
+  pointer-events: none;
+  animation: lobby-card-edge 6.5s ease-in-out infinite;
+}
+@keyframes lobby-card-edge {
+  0%, 100% { opacity: .28; left: 20%; right: 20%; }
+  50% { opacity: .9; left: 7%; right: 7%; }
+}
+
+/* 开始按钮：一道缓慢扫过的柔光；默认墨玉主题再加金色外发光呼吸 */
+.lobby-cta .start-button {
+  position: relative;
+  overflow: hidden;
+}
+.lobby-cta .start-button::after {
+  content: '';
+  position: absolute;
+  top: -35%;
+  bottom: -35%;
+  left: 0;
+  width: 30%;
+  background: linear-gradient(100deg, transparent, rgba(255, 253, 240, .85), transparent);
+  transform: translateX(-140%) skewX(-18deg);
+  pointer-events: none;
+  mix-blend-mode: soft-light;
+  animation: lobby-cta-sheen 5.6s ease-in-out infinite;
+}
+@keyframes lobby-cta-sheen {
+  0%, 42% { transform: translateX(-140%) skewX(-18deg); }
+  74%, 100% { transform: translateX(460%) skewX(-18deg); }
+}
+:global(.game-app[data-table-theme="jade"] .lobby-cta > .start-button) {
+  animation: lobby-cta-glow 3.8s ease-in-out infinite;
+}
+@keyframes lobby-cta-glow {
+  0%, 100% {
+    box-shadow: 0 7px 24px rgba(0, 0, 0, .4), inset 0 1px rgba(255, 255, 255, .5), 0 0 0 0 rgba(223, 189, 104, 0);
+  }
+  50% {
+    box-shadow: 0 7px 26px rgba(0, 0, 0, .4), inset 0 1px rgba(255, 255, 255, .5), 0 0 26px 3px rgba(223, 189, 104, .34);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lobby-title-core strong,
+  .lobby-card::before,
+  .lobby-cta .start-button::after,
+  :global(.game-app[data-table-theme="jade"] .lobby-cta > .start-button) {
+    animation: none !important;
+  }
+  .lobby-title-core strong {
+    background-image: linear-gradient(180deg, #fff7dd 0%, #f7dc96 46%, #d9a946 80%, #b8852f 100%);
+  }
+  .lobby-cta .start-button::after { display: none; }
 }
 </style>
