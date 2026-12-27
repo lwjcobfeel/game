@@ -110,6 +110,7 @@ test('register creates a 1000 元 (1 元场起始资金) / 1 元底注 account w
       unlockedRegions: ['jian'],
       championships: { jian: 0, jiangxi: 0, china: 0, world: 0 },
       unlockedCharacters: ['jizhou', 'qingyuan', 'jishui', 'yongfeng', 'xiajiang', 'xingan', 'anfu', 'yongxin', 'jinggang', 'taihe', 'wanan', 'suichuan', 'hengjiang'],
+      unlockFunds: 0,
       achievements: {},
       leaderboardOptOut: false,
       relegatedEver: false,
@@ -520,6 +521,7 @@ test('progression snapshot is sanitized: unknown ids dropped, locked character r
       unlockedRegions: ['jian', 'mars'],
       championships: { jian: -2, jiangxi: 'x', china: 4.8, world: 1e99 },
       unlockedCharacters: ['nope', 'jx-nanchang', 'w-japan', 'qingyuan'],
+      unlockFunds: -5.7,
       achievements: { ok: true, 'first-win': 123, 'bad id!': 1 },
       leaderboardOptOut: 'yes',
     },
@@ -544,6 +546,33 @@ test('progression snapshot is sanitized: unknown ids dropped, locked character r
   assert.deepEqual(Object.keys(p.achievements), ['first-win'])
   assert.equal(p.leaderboardOptOut, false)
   assert.equal(p.relegatedEver, false)
+  assert.equal(p.unlockFunds, 0)
+})
+
+test('unlockFunds (角色解锁金) defaults to 0, persists, and clamps invalid values', async () => {
+  const { service } = await makeService()
+  const reg = await service.register({ username: '解锁金账户', password: '1234' })
+  const base = reg.body.profile
+  assert.equal(base.progression.unlockFunds, 0)
+  const snapshot = (unlockFunds) => ({
+    balance: 1000, characterId: '', baseAmount: 1, stats: base.stats, savedMatch: null,
+    progression: { ...base.progression, unlockFunds },
+  })
+  const saved = service.saveProfile('解锁金账户', base.rev, snapshot(321.9))
+  assert.equal(saved.status, 200)
+  assert.equal(saved.body.profile.progression.unlockFunds, 321)
+
+  const clamp0 = service.saveProfile('解锁金账户', saved.body.profile.rev, snapshot(-5))
+  assert.equal(clamp0.status, 200)
+  assert.equal(clamp0.body.profile.progression.unlockFunds, 0)
+
+  const bad = service.saveProfile('解锁金账户', clamp0.body.profile.rev, snapshot('abc'))
+  assert.equal(bad.status, 200)
+  assert.equal(bad.body.profile.progression.unlockFunds, 0)
+
+  const huge = service.saveProfile('解锁金账户', bad.body.profile.rev, snapshot(1e15))
+  assert.equal(huge.status, 200)
+  assert.equal(huge.body.profile.progression.unlockFunds, 1000000000)
 })
 
 test('setCharacter rejects locked characters and accepts unlocked ones; leaderboard ranks and honors opt-out', async () => {

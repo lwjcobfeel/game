@@ -4,7 +4,8 @@
 // - 决赛 3/4 名：市/省/国 留在本赛区新一季，世界赛降回全国；
 // - 中途破产：市级重开、其余降一级；降级后按起始资金（1000 元）重发；
 // - 已到达（打通过）的赛区可在大厅赛区路线切回去重打（按该赛区重开新一季、起始资金重发，解锁/图鉴/成就保留）；
-// - 角色解锁：初始解锁吉安 13 个；其余角色击败解锁，也可用「多余的钱」（总资产超过起始资金的部分）购买已到达赛区的图鉴角色；
+// - 角色解锁：初始解锁吉安 13 个；其余角色击败解锁，也可用「角色解锁金」购买已到达赛区的图鉴角色；
+//   角色解锁金来自赛季/赛区结算：把本季总资产（余额 + 存入）超出起始资金的部分结转进来（当前赛季资金只用于打牌）。
 // - 全国 34 / 世界 30 随机抽 10 位，抽签结果（rivalPool）保存在进度里，读档/回放不重新洗牌。
 import {
   CHARACTERS_BY_REGION,
@@ -40,8 +41,10 @@ export interface RegionProgression {
   unlockedRegions: RegionId[]
   /** 各赛区夺冠次数 */
   championships: Record<RegionId, number>
-  /** 已解锁（可作为本家角色选用）的角色 id */
+  /** 解锁（可作为本家角色选用）的角色 id */
   unlockedCharacters: string[]
+  /** 角色解锁金（元）：赛季/赛区结算时由本季超出起始资金的结余结转而来，专用于图鉴解锁角色（不参与当前赛季打牌） */
+  unlockFunds: number
   /** 成就：成就 id → 解锁时间戳（只增不减） */
   achievements: Record<string, number>
   /** 排行榜退出开关（默认参与） */
@@ -520,6 +523,7 @@ export function defaultProgression(humanCharacterId = '', random: RandomSource =
     unlockedRegions: ['jian'],
     championships: { ...CHAMPIONSHIP_ZERO },
     unlockedCharacters: [...INITIAL_UNLOCKED_CHARACTER_IDS],
+    unlockFunds: 0,
     achievements: {},
     leaderboardOptOut: false,
     relegatedEver: false,
@@ -583,6 +587,8 @@ export function normalizeProgression(
     : buildSeasonRivals({ region, humanCharacterId, seedCharacterId: seeds[region], random })
   const seasonRaw = Number(source.season)
   const lastSeason = normalizeLastSeason(source.lastSeason)
+  const unlockFundsRaw = Number(source.unlockFunds)
+  const unlockFunds = Number.isFinite(unlockFundsRaw) ? Math.min(1e9, Math.max(0, Math.floor(unlockFundsRaw))) : 0
   return {
     region,
     season: Number.isFinite(seasonRaw) && seasonRaw >= 1 ? Math.min(99999, Math.floor(seasonRaw)) : 1,
@@ -592,6 +598,7 @@ export function normalizeProgression(
     unlockedRegions: REGION_IDS.filter((id) => unlockedRegions.has(id)),
     championships: sanitizeChampionships(source.championships),
     unlockedCharacters: Array.from(unlockedSet),
+    unlockFunds,
     achievements: sanitizeAchievements(source.achievements),
     leaderboardOptOut: source.leaderboardOptOut === true,
     relegatedEver: source.relegatedEver === true,
@@ -864,23 +871,43 @@ export interface BuyCharacterResult {
   error?: string
   progression?: RegionProgression
   price?: number
-  balance?: number
-  banked?: number
+  /** 购买后剩余的角色解锁金（元） */
+  unlockFunds?: number
 }
 
-/** 可用余钱 = 当前总资产（余额 + 存入）超过起始资金（1000 元）的部分。 */
-export function surplusMoney(balance: number, banked: number): number {
+/**
+ * 赛季/赛区结算时可结转的结余 = 本季总资产（余额 + 存入）超过起始资金（1000 元）的部分。
+ * 结算后余额回到起始资金、存入清空，这笔结余转入角色解锁金，不再白白清零。
+ */
+export function seasonSettlementLeftover(balance: number, banked: number): number {
   const seat = startingBalance()
-  const total = Math.max(0, Math.round(Number(balance) || 0)) + Math.max(0, Math.round(Number(banked) || 0))
+  const total = Math.round(Number(balance) || 0) + Math.max(0, Math.round(Number(banked) || 0))
   return Math.max(0, total - seat)
 }
 
-/** 用余钱购买图鉴角色：只能买已到达赛区（不含吉安）里尚未解锁的角色；先从战绩扣、再从余额扣。 */
-export function buyCharacterWithSurplus(params: {
+/** 把本季结算结余结转进「角色解锁金」，返回结转后的进度、本次结转金额与解锁金总额。 */
+export function carryToUnlockFunds(
+  progression: RegionProgression,
+  balance: number,
+  banked: number,
+): { progression: RegionProgression; carried: number; unlockFunds: number } {
+  const carried = seasonSettlementLeftover(balance, banked)
+  const current = Math.max(0, Math.round(Number(progression.unlockFunds) || 0))
+  const unlockFunds = Math.min(1e9, current + carried)
+  return {
+    progression: { ...progression, unlockFunds },
+    carried,
+    unlockFunds,
+  }
+}
+
+/**
+ * 用角色解锁金购买图鉴角色：只能买已到达赛区（不含吉安）里尚未解锁的角色。
+ * 只扣进度里的 unlockFunds，不触碰当前赛季的余额 / 存入（当前赛季资金只用于打牌）。
+ */
+export function buyCharacterWithUnlockFunds(params: {
   progression: RegionProgression
   characterId: string
-  balance: number
-  banked: number
 }): BuyCharacterResult {
   const character = characterById(params.characterId)
   if (!character) return { ok: false, error: '没有这个角色' }
@@ -890,20 +917,22 @@ export function buyCharacterWithSurplus(params: {
     return { ok: false, error: `还没到达${REGIONS[character.region].name}，先打上去才能解锁它的图鉴` }
   }
   const price = unlockPriceFor(character.id)
-  const banked = Math.max(0, Math.round(Number(params.banked) || 0))
-  const balance = Math.round(Number(params.balance) || 0)
-  const surplus = surplusMoney(balance, banked)
-  if (surplus < price) {
-    return { ok: false, error: `余钱不足：需要 ${price} 元（超过起始资金的余钱才可购买），当前可用余钱 ${surplus} 元` }
+  const unlockFunds = Math.max(0, Math.round(Number(params.progression.unlockFunds) || 0))
+  if (unlockFunds < price) {
+    return {
+      ok: false,
+      error: `角色解锁金不足：需要 ${price} 元，当前解锁金 ${unlockFunds} 元（赛季结算时本季超出起始资金的结余会转入解锁金）`,
+    }
   }
-  const fromBanked = Math.min(banked, price)
-  const fromBalance = price - fromBanked
   return {
     ok: true,
     price,
-    balance: balance - fromBalance,
-    banked: banked - fromBanked,
-    progression: { ...params.progression, unlockedCharacters: [...params.progression.unlockedCharacters, character.id] },
+    unlockFunds: unlockFunds - price,
+    progression: {
+      ...params.progression,
+      unlockFunds: unlockFunds - price,
+      unlockedCharacters: [...params.progression.unlockedCharacters, character.id],
+    },
   }
 }
 

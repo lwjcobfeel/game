@@ -7,7 +7,7 @@ import {
   mergeAchievementRecords,
 } from './achievements'
 import {
-  buyCharacterWithSurplus,
+  buyCharacterWithUnlockFunds,
   defaultProgression,
   finishSeason,
   type RegionProgression,
@@ -96,16 +96,19 @@ describe('成就判定', () => {
     expect(ids).toEqual(expect.arrayContaining(['champion-jian', 'first-promotion', 'first-win']))
   })
 
-  it('用余钱买光一个赛区也会触发对应图鉴成就', () => {
-    const world = prog({ region: 'world', highestRegion: 'world', unlockedRegions: ['jian', 'jiangxi', 'china', 'world'] })
+  it('用角色解锁金买光一个赛区也会触发对应图鉴成就', () => {
+    const world = prog({
+      region: 'world',
+      highestRegion: 'world',
+      unlockedRegions: ['jian', 'jiangxi', 'china', 'world'],
+      unlockFunds: 50000,
+    })
     const jiangxi = CHARACTERS_BY_REGION.jiangxi
     let current = world
-    let balance = 50000
     for (const character of jiangxi) {
-      const result = buyCharacterWithSurplus({ progression: current, characterId: character.id, balance, banked: 0 })
+      const result = buyCharacterWithUnlockFunds({ progression: current, characterId: character.id })
       expect(result.ok).toBe(true)
       current = result.progression!
-      balance = result.balance!
     }
     expect(deriveAchievementIds({}, current)).toContain('collect-jiangxi')
   })

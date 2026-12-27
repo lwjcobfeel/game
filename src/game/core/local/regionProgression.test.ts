@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest'
 import {
   buildSeasonFinalSnapshot,
   buildSeasonRivals,
-  buyCharacterWithSurplus,
+  buyCharacterWithUnlockFunds,
   canSwitchRegion,
+  carryToUnlockFunds,
   collectionProgress,
   defaultProgression,
   finishSeason,
@@ -11,7 +12,7 @@ import {
   normalizeProgression,
   normalizeRegionFinals,
   resolveRelegation,
-  surplusMoney,
+  seasonSettlementLeftover,
   switchRegion,
   unlockCharacters,
   unlockPriceFor,
@@ -353,7 +354,7 @@ describe('赛季结算与升降级', () => {
   })
 })
 
-describe('角色解锁与余钱购买', () => {
+describe('角色解锁与角色解锁金购买', () => {
   it('unlockCharacters 按姓名或 id 解锁，去重且吉安初始角色不算新解锁', () => {
     const p = makeProgression()
     const result = unlockCharacters(p, ['青原土鸡', 'jx-nanchang', '南昌拌粉', '不存在'])
@@ -365,54 +366,79 @@ describe('角色解锁与余钱购买', () => {
     expect(again.progression).toBe(result.progression)
   })
 
-  it('余钱 = 总资产（余额 + 存入）超过起始资金 1000 元的部分', () => {
-    expect(surplusMoney(1000, 0)).toBe(0)
-    expect(surplusMoney(1700, 0)).toBe(700)
-    expect(surplusMoney(1300, 400)).toBe(700)
-    expect(surplusMoney(100, 0)).toBe(0)
-    expect(surplusMoney(-10, 0)).toBe(0)
+  it('赛季结余 = 总资产（余额 + 存入）超过起始资金 1000 元的部分（负余额照扣）', () => {
+    expect(seasonSettlementLeftover(1000, 0)).toBe(0)
+    expect(seasonSettlementLeftover(1700, 0)).toBe(700)
+    expect(seasonSettlementLeftover(1300, 400)).toBe(700)
+    expect(seasonSettlementLeftover(100, 0)).toBe(0)
+    expect(seasonSettlementLeftover(-10, 0)).toBe(0)
+    expect(seasonSettlementLeftover(-200, 1300)).toBe(100)
   })
 
-  it('只能买已到达赛区（不含吉安）的未解锁角色，价格固定（省 25 / 国 40 / 世 60），先从存入扣再从余额扣', () => {
+  it('carryToUnlockFunds 把本季结余累加进角色解锁金并保留其他进度字段', () => {
+    const p = makeProgression({ unlockFunds: 30 })
+    const first = carryToUnlockFunds(p, 1250, 300)
+    expect(first.carried).toBe(550)
+    expect(first.unlockFunds).toBe(580)
+    expect(first.progression.unlockFunds).toBe(580)
+    expect(first.progression.unlockedCharacters).toEqual(p.unlockedCharacters)
+    const none = carryToUnlockFunds(first.progression, 900, 50)
+    expect(none.carried).toBe(0)
+    expect(none.unlockFunds).toBe(580)
+  })
+
+  it('normalizeProgression 清洗 unlockFunds：旧档缺省为 0，非法/负数/小数与超大值按规则处理', () => {
+    expect(normalizeProgression(null).unlockFunds).toBe(0)
+    expect(normalizeProgression({ unlockFunds: 128 }).unlockFunds).toBe(128)
+    expect(normalizeProgression({ unlockFunds: -50 }).unlockFunds).toBe(0)
+    expect(normalizeProgression({ unlockFunds: 'abc' }).unlockFunds).toBe(0)
+    expect(normalizeProgression({ unlockFunds: 12.9 }).unlockFunds).toBe(12)
+    expect(normalizeProgression({ unlockFunds: 1e12 }).unlockFunds).toBe(1e9)
+  })
+
+  it('只能用角色解锁金买已到达赛区（不含吉安）的未解锁角色，价格固定（省 25 / 国 40 / 世 60），不扣当前赛季余额/存入', () => {
     expect(unlockPriceFor('jx-nanchang')).toBe(25)
     expect(unlockPriceFor('cn-beijing')).toBe(40)
     expect(unlockPriceFor('w-japan')).toBe(60)
     expect(unlockPriceFor('jizhou')).toBe(0)
     expect(unlockPriceFor('nope')).toBe(0)
 
-    const onlyJian = makeProgression()
-    const unreachable = buyCharacterWithSurplus({ progression: onlyJian, characterId: 'jx-nanchang', balance: 2000, banked: 0 })
+    const onlyJian = makeProgression({ unlockFunds: 999 })
+    const unreachable = buyCharacterWithUnlockFunds({ progression: onlyJian, characterId: 'jx-nanchang' })
     expect(unreachable.ok).toBe(false)
     expect(unreachable.error).toContain('还没到达')
 
     const world = makeProgression({
       region: 'world', highestRegion: 'world', unlockedRegions: ['jian', 'jiangxi', 'china', 'world'],
       unlockedCharacters: [...JIAN_CHARACTERS.map((c) => c.id), 'w-japan'],
+      unlockFunds: 100,
     })
     // 已解锁 / 吉安角色不能买
-    expect(buyCharacterWithSurplus({ progression: world, characterId: 'jizhou', balance: 2000, banked: 0 }).ok).toBe(false)
-    expect(buyCharacterWithSurplus({ progression: world, characterId: 'w-japan', balance: 2000, banked: 0 }).error).toContain('已经解锁')
+    expect(buyCharacterWithUnlockFunds({ progression: world, characterId: 'jizhou' }).ok).toBe(false)
+    expect(buyCharacterWithUnlockFunds({ progression: world, characterId: 'w-japan' }).error).toContain('已经解锁')
 
-    // 余钱不足（起始资金 1000，余额 1020 只剩 20 元余钱，不够省级 25 元）
-    const poor = buyCharacterWithSurplus({ progression: world, characterId: 'jx-nanchang', balance: 1020, banked: 0 })
+    // 解锁金不足（省级 25 元，只有 20 解锁金）
+    const poor = buyCharacterWithUnlockFunds({ progression: { ...world, unlockFunds: 20 }, characterId: 'jx-nanchang' })
     expect(poor.ok).toBe(false)
-    expect(poor.error).toContain('余钱不足')
+    expect(poor.error).toContain('角色解锁金不足')
 
-    // 世界赛也能回头买省级图鉴；先从存入扣
-    const buyJx = buyCharacterWithSurplus({ progression: world, characterId: 'jx-nanchang', balance: 1800, banked: 100 })
+    // 世界赛也能回头买省级图鉴；只扣解锁金
+    const buyJx = buyCharacterWithUnlockFunds({ progression: world, characterId: 'jx-nanchang' })
     expect(buyJx.ok).toBe(true)
     expect(buyJx.price).toBe(25)
-    expect(buyJx.banked).toBe(75)
-    expect(buyJx.balance).toBe(1800)
+    expect(buyJx.unlockFunds).toBe(75)
+    expect(buyJx.progression?.unlockFunds).toBe(75)
     expect(buyJx.progression?.unlockedCharacters).toContain('jx-nanchang')
     expect(collectionProgress(buyJx.progression!, 'jiangxi')).toEqual({ owned: 1, total: 10 })
+    // 结果不再携带 balance / banked，当前赛季资金完全不受影响
+    expect('balance' in (buyJx as object)).toBe(false)
+    expect('banked' in (buyJx as object)).toBe(false)
 
-    // 存入不够扣时再扣余额
-    const buyChina = buyCharacterWithSurplus({ progression: world, characterId: 'cn-beijing', balance: 1700, banked: 20 })
+    // 再买全国 40：解锁金 75 → 35
+    const buyChina = buyCharacterWithUnlockFunds({ progression: buyJx.progression!, characterId: 'cn-beijing' })
     expect(buyChina.ok).toBe(true)
     expect(buyChina.price).toBe(40)
-    expect(buyChina.banked).toBe(0)
-    expect(buyChina.balance).toBe(1680)
+    expect(buyChina.unlockFunds).toBe(35)
   })
 })
 

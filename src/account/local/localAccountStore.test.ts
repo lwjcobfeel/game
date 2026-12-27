@@ -581,7 +581,7 @@ describe('localAccountStore（云端账号）', () => {
     store.applyRoundOutcome({ result: round(), balance: 740, clears: 1 })
     store.saveMatchProgress(savedMatch({ baseAmount: 1, round: 4 }))
 
-    expect(store.resetRoundProgress()).toEqual({ ok: true })
+    expect(store.resetRoundProgress()).toMatchObject({ ok: true, carriedToUnlockFunds: 0, unlockFunds: 0 })
     expect(store.current.value).toMatchObject({
       characterId: 'qingyuan',
       balance: 1000,
@@ -1175,41 +1175,117 @@ describe('localAccountStore（云端账号）', () => {
     expect(store.current.value?.progression.region).toBe('jiangxi')
   })
 
-  it('buyCharacter spends surplus (banked first, then balance), keeps progression in cloud and supports leaderboard opt-out', async () => {
+  it('buyCharacter 只花角色解锁金（不扣当前赛季余额/存入），云同步后保留', async () => {
     const fake = createFakeCloudApi()
     const storage = memoryStorage()
     const store = makeStore(storage, fake)
     await store.register('图鉴买家', '1234')
     store.setCharacter('jizhou')
-    // 还没到江西：不能买南昌拌粉
-    expect(store.buyCharacter('jx-nanchang')).toMatchObject({ ok: false })
-    expect(store.buyCharacter('jx-nanchang').error).toContain('还没到达')
+    // 还没到江西：不能买九江茶饼
+    expect(store.buyCharacter('jx-jiujiang')).toMatchObject({ ok: false })
+    expect(store.buyCharacter('jx-jiujiang').error).toContain('还没到达')
 
-    store.finishRegionSeason({ standings: [{ name: '吉州薄酥', isHuman: true, rank: 1 }, { name: '青原土鸡', isHuman: false, rank: 2 }], humanRank: 1 })
+    // 晋级江西（无结余，解锁金为 0）
+    const advance = store.finishRegionSeason({
+      standings: [{ name: '吉州薄酥', isHuman: true, rank: 1 }, { name: '青原土鸡', isHuman: false, rank: 2 }],
+      humanRank: 1,
+    })
+    expect(advance.carriedToUnlockFunds).toBe(0)
     expect(store.current.value?.progression.region).toBe('jiangxi')
-    // 余钱不足
-    expect(store.buyCharacter('jx-nanchang').ok).toBe(false)
-    // 打到 1800 元：余钱 800（起始资金 1000），买南昌拌粉 25 元
+
+    // 在江西打到 1800 元并存入 200：当前赛季的钱不能直接拿来解锁
     store.applyRoundOutcome({ result: round(), balance: 1800 })
-    const bought = store.buyCharacter('jx-nanchang')
+    store.saveMatchProgress(savedMatch({ banked: [200, 0, 0, 0], scores: [1800, 900, 1100, 920] }))
+    const denied = store.buyCharacter('jx-jiujiang')
+    expect(denied.ok).toBe(false)
+    expect(denied.error).toContain('角色解锁金不足')
+    expect(store.current.value?.balance).toBe(1800)
+    expect(store.current.value?.progression.unlockFunds).toBe(0)
+
+    // 江西赛季结算晋级全国：总资产 1800 + 200 − 1000 = 1000 结余转入角色解锁金；新赛季余额回到 1000
+    const finished = store.finishRegionSeason({
+      standings: [{ name: '吉州薄酥', isHuman: true, rank: 1 }, { name: '南昌拌粉', isHuman: false, rank: 2 }],
+      humanRank: 1,
+    })
+    expect(finished.carriedToUnlockFunds).toBe(1000)
+    expect(store.current.value?.progression.region).toBe('china')
+    expect(store.current.value?.progression.unlockFunds).toBe(1000)
+    expect(store.current.value?.balance).toBe(1000)
+    expect(store.current.value?.savedMatch).toBeNull()
+
+    // 花 25 元角色解锁金买九江茶饼：只扣解锁金，当前赛季余额与存档不受影响
+    const bought = store.buyCharacter('jx-jiujiang')
     expect(bought.ok).toBe(true)
     expect(bought.price).toBe(25)
-    expect(store.current.value?.balance).toBe(1775)
-    expect(store.current.value?.progression.unlockedCharacters).toContain('jx-nanchang')
+    expect(bought.unlockFunds).toBe(975)
+    expect(store.current.value?.progression.unlockFunds).toBe(975)
+    expect(store.current.value?.balance).toBe(1000)
+    expect(store.current.value?.savedMatch).toBeNull()
+    expect(store.current.value?.progression.unlockedCharacters).toContain('jx-jiujiang')
     expect(bought.newAchievements).toEqual([])
     // 买完可换角色
-    expect(store.setCharacter('jx-nanchang')).toEqual({ ok: true })
+    expect(store.setCharacter('jx-jiujiang')).toEqual({ ok: true })
 
-    // 排行榜开关随整档保存到云端，重新登录后保留
+    // 排行榜开关随整档保存到云端，重新登录后保留（含解锁金与新解锁角色）
     expect(store.setLeaderboardOptOut(true)).toEqual({ ok: true })
     expect(store.current.value?.progression.leaderboardOptOut).toBe(true)
     expect(await store.saveNow()).toEqual({ ok: true })
     expect(fake.peek('图鉴买家')?.progression?.leaderboardOptOut).toBe(true)
+    expect(fake.peek('图鉴买家')?.progression?.unlockFunds).toBe(975)
     await store.logout()
     const reloaded = makeStore(memoryStorage(), fake)
     expect(await reloaded.login('图鉴买家', '1234')).toEqual({ ok: true })
     expect(reloaded.current.value?.progression.leaderboardOptOut).toBe(true)
-    expect(reloaded.current.value?.progression.unlockedCharacters).toContain('jx-nanchang')
+    expect(reloaded.current.value?.progression.unlockFunds).toBe(975)
+    expect(reloaded.current.value?.progression.unlockedCharacters).toContain('jx-jiujiang')
+  })
+
+  it('赛季结算 / 切区重打 / 破产重开 / 重置本轮都会把本季结余转入角色解锁金', async () => {
+    const fake = createFakeCloudApi()
+    const store = makeStore(memoryStorage(), fake)
+    await store.register('解锁金结转', '1234')
+    store.setCharacter('jizhou')
+
+    // 吉安打到余额 1400 + 存入 100：总资产 1500，结算晋级江西结转 500
+    store.applyRoundOutcome({ result: round(), balance: 1400 })
+    store.saveMatchProgress(savedMatch({ banked: [100, 0, 0, 0], scores: [1400, 900, 1100, 920] }))
+    const promoted = store.finishRegionSeason({
+      standings: [{ name: '吉州薄酥', isHuman: true, rank: 1 }, { name: '青原土鸡', isHuman: false, rank: 2 }],
+      humanRank: 1,
+    })
+    expect(promoted.carriedToUnlockFunds).toBe(500)
+    expect(promoted.unlockFunds).toBe(500)
+    expect(store.current.value?.progression.unlockFunds).toBe(500)
+    expect(store.current.value?.balance).toBe(1000)
+    expect(store.current.value?.savedMatch).toBeNull()
+
+    // 江西打到 1200 后切回吉安重打：结转 200，累计 700
+    store.applyRoundOutcome({ result: round(), balance: 1200 })
+    const switched = store.switchRegion('jian')
+    expect(switched.ok).toBe(true)
+    expect(switched.carriedToUnlockFunds).toBe(200)
+    expect(switched.unlockFunds).toBe(700)
+    expect(store.current.value?.progression.unlockFunds).toBe(700)
+    expect(store.current.value?.balance).toBe(1000)
+
+    // 吉安中途破产：余额 -50 + 存入 1150 = 1100，超出起始资金 100 照样结转；累计 800
+    store.applyRoundOutcome({ result: round(), balance: -50, bankrupt: true })
+    store.saveMatchProgress(savedMatch({ banked: [1150, 0, 0, 0], scores: [-50, 900, 1100, 920] }))
+    const bankrupt = store.handleBankruptcy()
+    expect(bankrupt.ok).toBe(true)
+    expect(bankrupt.carriedToUnlockFunds).toBe(100)
+    expect(bankrupt.unlockFunds).toBe(800)
+    expect(store.current.value?.progression.unlockFunds).toBe(800)
+    expect(store.current.value?.balance).toBe(1000)
+
+    // 吉安新一季打到 1350 后重置本轮进度：结转 350，累计 1150
+    store.applyRoundOutcome({ result: round(), balance: 1350 })
+    const reset = store.resetRoundProgress()
+    expect(reset.ok).toBe(true)
+    expect(reset.carriedToUnlockFunds).toBe(350)
+    expect(reset.unlockFunds).toBe(1150)
+    expect(store.current.value?.progression.unlockFunds).toBe(1150)
+    expect(store.current.value?.balance).toBe(1000)
   })
 
   it('switchRegion 可切回已通关赛区重打：新开一季、余额恢复起始资金、存档作废，解锁与成就保留', async () => {

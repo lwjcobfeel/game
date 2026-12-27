@@ -79,6 +79,7 @@ export function defaultProgression(characterId = '', clears = 0) {
     unlockedRegions: ['jian'],
     championships: { ...CHAMPIONSHIP_ZERO, jian: jianClears },
     unlockedCharacters: [...JIAN_CHARACTER_IDS],
+    unlockFunds: 0,
     achievements: {},
     leaderboardOptOut: false,
     relegatedEver: false,
@@ -286,6 +287,9 @@ export function normalizeProgressionSnapshot(raw, { characterId = '', clears = 0
 
   const seasonRaw = Number(raw.season)
   const lastSeason = normalizeLastSeason(raw.lastSeason)
+  // 角色解锁金：赛季/赛区结算结转而来，非负整数（元）；旧存档缺省为 0，非法值夹到 0。
+  const unlockFundsRaw = Number(raw.unlockFunds)
+  const unlockFunds = Number.isFinite(unlockFundsRaw) ? Math.min(1e9, Math.max(0, Math.floor(unlockFundsRaw))) : 0
   return {
     region,
     season: Number.isFinite(seasonRaw) && seasonRaw >= 1 ? Math.min(99_999, Math.floor(seasonRaw)) : 1,
@@ -295,6 +299,7 @@ export function normalizeProgressionSnapshot(raw, { characterId = '', clears = 0
     unlockedRegions,
     championships: sanitizeChampionships(raw.championships),
     unlockedCharacters: Array.from(unlockedSet),
+    unlockFunds,
     achievements: sanitizeAchievements(raw.achievements),
     leaderboardOptOut: raw.leaderboardOptOut === true,
     relegatedEver: raw.relegatedEver === true,

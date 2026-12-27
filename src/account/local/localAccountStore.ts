@@ -16,7 +16,8 @@ import {
 } from '../../game/core/local/tableMoney'
 import {
   buildSeasonFinalSnapshot,
-  buyCharacterWithSurplus,
+  buyCharacterWithUnlockFunds,
+  carryToUnlockFunds,
   finishSeason,
   normalizeProgression,
   resolveRelegation,
@@ -188,6 +189,10 @@ export interface SeasonFinishResult {
   lastSeason?: SeasonFinalSnapshot | null
   /** 四赛区各自最近一次完赛的最终排名快照（本次完赛赛区已覆盖为最新） */
   regionFinals?: Partial<Record<RegionId, SeasonFinalSnapshot>>
+  /** 本次结算转入角色解锁金的结余（元） */
+  carriedToUnlockFunds?: number
+  /** 结算后累计的角色解锁金（元） */
+  unlockFunds?: number
 }
 
 export interface BankruptcyResult {
@@ -198,6 +203,10 @@ export interface BankruptcyResult {
   demoted?: boolean
   notice?: string
   newAchievements?: string[]
+  /** 本次结算转入角色解锁金的结余（元） */
+  carriedToUnlockFunds?: number
+  /** 结算后累计的角色解锁金（元） */
+  unlockFunds?: number
 }
 
 export interface ReenterAfterBankruptcyResult {
@@ -226,6 +235,17 @@ export interface StoreSwitchRegionResult {
   /** 给玩家看的一句话提示 */
   notice?: string
   newAchievements?: string[]
+  /** 本次结算转入角色解锁金的结余（元） */
+  carriedToUnlockFunds?: number
+  /** 结算后累计的角色解锁金（元） */
+  unlockFunds?: number
+}
+
+export interface ResetRoundProgressResult extends LocalAuthResult {
+  /** 本次重置转入角色解锁金的结余（元） */
+  carriedToUnlockFunds?: number
+  /** 重置后累计的角色解锁金（元） */
+  unlockFunds?: number
 }
 
 /** 云端与本机进度分叉：等玩家选「保留本机覆盖云端」或「载入云端」。 */
@@ -304,16 +324,16 @@ export interface LocalAccountStore {
    * 入场后余额 = 起始资金、剩余存入 = 总资产 − 起始资金，三家对手按换人规则对齐同一存档里。
    */
   reenterAfterBankruptcy(): ReenterAfterBankruptcyResult
-  /** 用多余的钱购买图鉴角色（已到达赛区里尚未解锁的角色）。 */
+  /** 用角色解锁金购买图鉴角色（已到达赛区里尚未解锁的角色）；不动当前赛季余额与存入。 */
   buyCharacter(characterId: string): StoreBuyCharacterResult
-  /** 切回已到达（打通过）的赛区重打：该赛区新开一季、余额恢复起始资金并清空存档；解锁/图鉴/成就保留。 */
+  /** 切回已到达（打通过）的赛区重打：该赛区新开一季、余额恢复起始资金并清空存档（结余转角色解锁金）；解锁/图鉴/成就保留。 */
   switchRegion(region: RegionId): StoreSwitchRegionResult
   /** 排行榜参与开关：默认参与，可退出。 */
   setLeaderboardOptOut(optOut: boolean): LocalAuthResult
   saveMatchProgress(snapshot: Omit<SavedLocalMatch, 'updatedAt'>, options?: { deferPush?: boolean }): void
   clearSavedMatch(): void
-  /** 重置本轮进度：作废未打完存档，余额恢复起始资金（1000 元），累计输赢清零；账号/角色/通关次数保留。 */
-  resetRoundProgress(): LocalAuthResult
+  /** 重置本轮进度：作废未打完存档，余额恢复起始资金（1000 元），本季结余转角色解锁金，累计输赢清零；账号/角色/通关次数保留。 */
+  resetRoundProgress(): ResetRoundProgressResult
   /** 破产后重新开始：余额恢复初始余额、累计输赢清零、作废未打完存档；局数/胡数/破产/通关保留。 */
   restartAfterBankruptcy(): LocalAuthResult
   /** 手动点「保存」：立刻把本机进度推到云端并返回结果（冲突时提示选择）。 */
@@ -1261,11 +1281,17 @@ export function createLocalAccountStore(
     })
     const unlockedResult = unlockCharacters(season.progression, season.defeatedNames)
     const withAchievements = collectNewAchievements(unlockedResult.progression, currentProfile.stats)
+    // 本季结余（余额 + 存入超出起始资金 1000 元的部分）不再清零，转入角色解锁金专用于图鉴解锁。
+    const carried = carryToUnlockFunds(
+      withAchievements.progression,
+      currentProfile.balance,
+      currentProfile.savedMatch?.banked?.[0] ?? 0,
+    )
     // 每赛区只保留最近一次完赛的最终排名：重复赛程结算时覆盖该赛区旧记录。
-    const regionFinals = { ...(withAchievements.progression.regionFinals ?? {}), [lastSeason.region]: lastSeason }
-    const progression = { ...withAchievements.progression, lastSeason, regionFinals }
+    const regionFinals = { ...(carried.progression.regionFinals ?? {}), [lastSeason.region]: lastSeason }
+    const progression = { ...carried.progression, lastSeason, regionFinals }
     const nextClears = currentProfile.stats.clears + (season.champion ? 1 : 0)
-    // 新赛季重新出发：按起始资金（1000 元）发放、清空本轮存档（角色解锁/图鉴/成就与上季最终排名保留）
+    // 新赛季重新出发：按起始资金（1000 元）发放、清空本轮存档（结余已转角色解锁金；角色解锁/图鉴/成就与上季最终排名保留）
     updateProfile((current) => ({
       ...current,
       balance: startingBalance(),
@@ -1281,6 +1307,8 @@ export function createLocalAccountStore(
       newAchievements: withAchievements.newAchievements,
       lastSeason,
       regionFinals,
+      carriedToUnlockFunds: carried.carried,
+      unlockFunds: carried.unlockFunds,
     }
   }
 
@@ -1293,12 +1321,18 @@ export function createLocalAccountStore(
       random,
     })
     const withAchievements = collectNewAchievements(result.progression, currentProfile.stats)
+    // 破产/降级结算同样先把本季结余（余额 + 存入超出起始资金的部分）转入角色解锁金，再按起始资金重发。
+    const carried = carryToUnlockFunds(
+      withAchievements.progression,
+      currentProfile.balance,
+      currentProfile.savedMatch?.banked?.[0] ?? 0,
+    )
     updateProfile((current) => ({
       ...current,
       balance: startingBalance(),
       savedMatch: null,
       stats: { ...current.stats, netScore: 0 },
-      progression: withAchievements.progression,
+      progression: carried.progression,
     }))
     markDirty()
     return {
@@ -1307,6 +1341,8 @@ export function createLocalAccountStore(
       demoted: result.demoted,
       notice: result.notice,
       newAchievements: withAchievements.newAchievements,
+      carriedToUnlockFunds: carried.carried,
+      unlockFunds: carried.unlockFunds,
     }
   }
 
@@ -1373,12 +1409,17 @@ export function createLocalAccountStore(
     })
     if (!result.ok || !result.progression) return { ok: false, error: result.error }
     const withAchievements = collectNewAchievements(result.progression, currentProfile.stats)
+    const carried = carryToUnlockFunds(
+      withAchievements.progression,
+      currentProfile.balance,
+      currentProfile.savedMatch?.banked?.[0] ?? 0,
+    )
     updateProfile((current) => ({
       ...current,
       balance: startingBalance(),
       savedMatch: null,
       stats: { ...current.stats, netScore: 0 },
-      progression: withAchievements.progression,
+      progression: carried.progression,
     }))
     markDirty()
     return {
@@ -1386,37 +1427,26 @@ export function createLocalAccountStore(
       region,
       notice: result.notice,
       newAchievements: withAchievements.newAchievements,
+      carriedToUnlockFunds: carried.carried,
+      unlockFunds: carried.unlockFunds,
     }
   }
 
   function buyCharacter(characterId: string): StoreBuyCharacterResult {
     const currentProfile = profile.value
     if (!currentProfile) return { ok: false, error: '请先登录' }
-    const saved = currentProfile.savedMatch
-    const result = buyCharacterWithSurplus({
+    // 只花角色解锁金，不触碰当前赛季的余额 / 存入与存档。
+    const result = buyCharacterWithUnlockFunds({
       progression: currentProfile.progression,
       characterId,
-      balance: currentProfile.balance,
-      banked: saved?.banked?.[0] ?? 0,
     })
     if (!result.ok || !result.progression) return result
     const unlockedCharacter = characterById(characterId)
     const withAchievements = collectNewAchievements(result.progression, currentProfile.stats)
     const progression = withAchievements.progression
-    const nextBalance = result.balance ?? currentProfile.balance
-    const nextBanked = result.banked ?? 0
     updateProfile((current) => ({
       ...current,
-      balance: nextBalance,
       progression,
-      savedMatch: current.savedMatch
-        ? {
-          ...current.savedMatch,
-          scores: current.savedMatch.scores.map((value, index) => (index === 0 ? nextBalance : value)),
-          banked: current.savedMatch.banked.map((value, index) => (index === 0 ? nextBanked : value)),
-          updatedAt: Date.now(),
-        }
-        : null,
     }))
     markDirty()
     return { ...result, progression, unlocked: unlockedCharacter, newAchievements: withAchievements.newAchievements }
@@ -1475,17 +1505,24 @@ export function createLocalAccountStore(
     markDirty()
   }
 
-  function resetRoundProgress(): LocalAuthResult {
+  function resetRoundProgress(): ResetRoundProgressResult {
     const currentProfile = profile.value
     if (!currentProfile) return { ok: false, error: '请先登录' }
+    // 重置本轮同样把本季结余转进角色解锁金，避免超出起始资金的部分白白清零。
+    const carried = carryToUnlockFunds(
+      currentProfile.progression,
+      currentProfile.balance,
+      currentProfile.savedMatch?.banked?.[0] ?? 0,
+    )
     updateProfile((current) => ({
       ...current,
       balance: startingBalance(),
       savedMatch: null,
       stats: { ...current.stats, netScore: 0 },
+      progression: carried.progression,
     }))
     markDirty()
-    return { ok: true }
+    return { ok: true, carriedToUnlockFunds: carried.carried, unlockFunds: carried.unlockFunds }
   }
 
   function restartAfterBankruptcy(): LocalAuthResult {

@@ -70,7 +70,7 @@ function regionUnlockedCount(region: RegionId): number {
 }
 function lockHint(region: RegionId): string {
   if (!progression.value?.unlockedRegions?.includes(region)) return '到达该赛区后解锁'
-  return '击败它，或在大厅图鉴用余钱解锁'
+  return '击败它，或在大厅图鉴用角色解锁金解锁'
 }
 function pickCharacter(character: TableCharacter) {
   if (!isUnlocked(character.id)) return
@@ -169,7 +169,7 @@ watch(needsCharacter, async (needs) => {
       <section v-else class="account-card account-characters" aria-label="选择角色">
         <div class="account-character-head">
           <h2>{{ changing ? '换个角色' : '选一个你的角色' }}</h2>
-          <p>新档可选吉安 13 位角色；江西 / 全国 / 世界的角色要在赛区里击败后解锁，也可以在大厅「角色图鉴」用余钱提前解锁。</p>
+          <p>新档可选吉安 13 位角色；江西 / 全国 / 世界的角色要在赛区里击败后解锁，也可以在大厅「角色图鉴」用角色解锁金提前解锁（赛季结算时超出起始资金的结余会转入解锁金）。</p>
         </div>
 
         <div class="account-character-scroll">

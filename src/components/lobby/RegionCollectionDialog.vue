@@ -10,7 +10,7 @@ import {
 } from '../../game/core/local/tableCharacters'
 import {
   collectionProgress,
-  surplusMoney,
+  seasonSettlementLeftover,
   unlockPriceFor,
 } from '../../game/core/local/regionProgression'
 import { startingBalance } from '../../game/core/local/tableMoney'
@@ -22,7 +22,10 @@ const account = localAccountStore.current
 const progression = computed(() => account.value?.progression ?? null)
 const seatBalance = computed(() => startingBalance())
 const banked = computed(() => Math.max(0, Math.round(Number(account.value?.savedMatch?.banked?.[0]) || 0)))
-const surplus = computed(() => surplusMoney(account.value?.balance ?? seatBalance.value, banked.value))
+/** 角色解锁金：历史赛季/赛区结算时转入，专用于图鉴解锁角色（当前赛季余额与存入不可用来解锁）。 */
+const unlockFunds = computed(() => Math.max(0, Math.round(Number(progression.value?.unlockFunds) || 0)))
+/** 本季结余：赛季结算时超出起始资金的部分会转入角色解锁金（用于提示玩家钱不会凭空清零）。 */
+const seasonLeftover = computed(() => seasonSettlementLeftover(account.value?.balance ?? seatBalance.value, banked.value))
 
 const activeRegion = ref<RegionId>('jian')
 const message = ref('')
@@ -69,15 +72,15 @@ function priceOf(characterId: string): number {
 
 function canBuy(characterId: string): boolean {
   if (!regionReached.value || isUnlocked(characterId)) return false
-  return surplus.value >= priceOf(characterId)
+  return unlockFunds.value >= priceOf(characterId)
 }
 
-/** 还差多少元余钱才买得起（买得起返回 0）。 */
+/** 还差多少解锁金才买得起（买得起返回 0）。 */
 function shortfallOf(characterId: string): number {
-  return Math.max(0, priceOf(characterId) - surplus.value)
+  return Math.max(0, priceOf(characterId) - unlockFunds.value)
 }
 
-/** 当前赛区里现在就能用余钱解锁的角色数。 */
+/** 当前赛区里现在就能用解锁金解锁的角色数。 */
 const affordableCount = computed(() => (
   regionReached.value
     ? characters.value.filter((item) => !isUnlocked(item.id) && canBuy(item.id)).length
@@ -94,7 +97,7 @@ function buy(characterId: string) {
   const character = characterById(characterId)
   messageTone.value = 'ok'
   const extra = result.unlocked ? `已解锁「${character?.name ?? ''}」，可在角色选择里换用` : '已解锁'
-  message.value = result.price ? `${extra}（花费 ${result.price} 元余钱）` : extra
+  message.value = result.price ? `${extra}（花费 ${result.price} 元角色解锁金）` : extra
 }
 
 function selectCharacter(characterId: string) {
@@ -118,15 +121,16 @@ function selectCharacter(characterId: string) {
         <div>
           <p class="collection-eyebrow">COLLECTION</p>
           <h2>角色图鉴</h2>
-          <p class="collection-sub">击败对手解锁角色；也可以用余钱提前解锁已到达赛区的图鉴角色。</p>
+          <p class="collection-sub">击败对手解锁角色；也可以用赛季结余结转的角色解锁金，提前解锁已到达赛区的图鉴角色。</p>
         </div>
         <button type="button" class="collection-close" data-testid="collection-close" aria-label="关闭图鉴" @click="emit('close')">×</button>
       </header>
 
       <div class="collection-meta">
-        <span>可用余钱 <b data-testid="collection-surplus">{{ surplus }}</b> 元</span>
+        <span>角色解锁金 <b data-testid="collection-unlock-funds">{{ unlockFunds }}</b> 元</span>
         <span v-if="affordableCount" class="collection-meta-ready" data-testid="collection-affordable">当前可解锁 <b>{{ affordableCount }}</b> 个</span>
-        <span class="collection-meta-tip">余钱 = 当前总资产（桌上余额 + 存入）超过起始资金 {{ seatBalance }} 元的部分</span>
+        <span class="collection-meta-tip">解锁金只用于解锁角色；当前赛季的余额与存入只用于本赛区打牌</span>
+        <span class="collection-meta-tip" data-testid="collection-season-leftover">本季结余 {{ seasonLeftover }} 元，赛季结算时超出起始资金 {{ seatBalance }} 元的部分转入角色解锁金</span>
       </div>
 
       <nav class="collection-tabs" role="tablist" aria-label="赛区图鉴">
@@ -149,7 +153,7 @@ function selectCharacter(characterId: string) {
       <div class="collection-region-line">
         <strong>{{ REGIONS[activeRegion].name }}赛区</strong>
         <span>已解锁 {{ regionProgress.owned }} / {{ regionProgress.total }}</span>
-        <span v-if="!regionReached" class="collection-lock-tip">到达{{ REGIONS[activeRegion].name }}后，才可用余钱解锁这里的图鉴角色</span>
+        <span v-if="!regionReached" class="collection-lock-tip">到达{{ REGIONS[activeRegion].name }}后，才可用角色解锁金解锁这里的图鉴角色</span>
       </div>
 
       <p v-if="message" class="collection-message" :class="`is-${messageTone}`" role="status" data-testid="collection-message">{{ message }}</p>
@@ -185,15 +189,15 @@ function selectCharacter(characterId: string) {
               <span v-if="activeRegion === 'jian'" class="collection-hint">初始已解锁</span>
               <span v-else-if="!regionReached" class="collection-hint">未到达赛区</span>
               <template v-else>
-                <span class="collection-price">余钱 {{ priceOf(character.id) }} 元</span>
+                <span class="collection-price">解锁金 {{ priceOf(character.id) }} 元</span>
                 <button
                   type="button"
                   class="collection-btn"
                   :disabled="!canBuy(character.id)"
-                  :title="canBuy(character.id) ? '用余钱解锁这个角色' : `余钱不足：需要 ${priceOf(character.id)} 元，当前余钱 ${surplus} 元，还差 ${shortfallOf(character.id)} 元`"
+                  :title="canBuy(character.id) ? '用角色解锁金解锁这个角色' : `解锁金不足：需要 ${priceOf(character.id)} 元，当前解锁金 ${unlockFunds} 元，还差 ${shortfallOf(character.id)} 元`"
                   :data-testid="`collection-buy-${character.id}`"
                   @click="buy(character.id)"
-                >{{ canBuy(character.id) ? '用余钱解锁' : `还差 ${shortfallOf(character.id)} 元` }}</button>
+                >{{ canBuy(character.id) ? '用解锁金解锁' : `还差 ${shortfallOf(character.id)} 元` }}</button>
               </template>
             </template>
           </div>

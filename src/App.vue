@@ -240,6 +240,14 @@ function formatRewards(unlocked: readonly TableCharacter[] = [], newAchievements
   }
   return parts.join('；')
 }
+/** 结算提醒：本季结余（余额 + 存入超出起始资金的部分）转入角色解锁金。 */
+function formatUnlockCarry(carried?: number): string {
+  const value = Math.max(0, Math.round(Number(carried) || 0))
+  return value > 0 ? `本季结余 ${value} 元已转入角色解锁金` : ''
+}
+function joinNoticeParts(...parts: Array<string | undefined>): string {
+  return parts.filter((part): part is string => Boolean(part)).join('　')
+}
 /** 当前这一局的发牌种子（与存档一起保存，开局动画期间退出也能用同一副牌重开本局）。 */
 const currentHandSeed = ref<SavedHandSeed | null>(null)
 
@@ -296,7 +304,7 @@ function switchRegionFromLobby(region: RegionId) {
   localClearNotice.value = ''
   pendingSeasonFinal.value = null
   const rewardText = formatRewards([], result.newAchievements ?? [])
-  lobbyNotice.value = rewardText ? `${result.notice ?? ''}　${rewardText}` : result.notice ?? ''
+  lobbyNotice.value = joinNoticeParts(result.notice, formatUnlockCarry(result.carriedToUnlockFunds), rewardText)
 }
 /** 当前在座的三家 AI 与余额/存入/出场局数（取最近一次存档；破产时存档保留为闯关进度，所以也显示在座对手）。 */
 const lobbyRivals = computed(() => {
@@ -476,7 +484,7 @@ function resetLocalRoundProgress() {
   eliminatedRivals.value = []
   currentHandSeed.value = null
   localClearNotice.value = ''
-  lobbyNotice.value = ''
+  lobbyNotice.value = formatUnlockCarry(result.carriedToUnlockFunds)
   settingsOpen.value = false
   showAccountSaveFeedback('已重置本轮进度')
 }
@@ -703,7 +711,7 @@ function handleLocalRoundSettled(settled: RoundResult) {
     const baseNotice = finish.ok && finish.outcome
       ? finish.outcome.notice
       : `决赛结束 · 第 ${humanRank} 名，新一季重新出发`
-    const fullNotice = rewardText ? `${baseNotice}　${rewardText}` : baseNotice
+    const fullNotice = joinNoticeParts(baseNotice, formatUnlockCarry(finish.carriedToUnlockFunds), rewardText)
     localClearNotice.value = fullNotice
     lobbyNotice.value = fullNotice
     currentHandSeed.value = null
@@ -807,9 +815,7 @@ function startNewLocalMoneyMatch() {
     const result = localAccountStore.handleBankruptcy()
     if (!result.ok) return
     const rewardText = formatRewards([], result.newAchievements ?? [])
-    const notice = result.notice ?? ''
-    const full = rewardText ? `${notice}　${rewardText}` : notice
-    lobbyNotice.value = full
+    lobbyNotice.value = joinNoticeParts(result.notice, formatUnlockCarry(result.carriedToUnlockFunds), rewardText)
   }
   currentHandSeed.value = null
   localClearNotice.value = ''
@@ -899,8 +905,7 @@ function abandonReentryFromLobby() {
   const result = localAccountStore.handleBankruptcy()
   if (!result.ok) return
   const rewardText = formatRewards([], result.newAchievements ?? [])
-  const notice = result.notice ?? ''
-  lobbyNotice.value = rewardText ? `${notice}　${rewardText}` : notice
+  lobbyNotice.value = joinNoticeParts(result.notice, formatUnlockCarry(result.carriedToUnlockFunds), rewardText)
   startNewLocalMoneyMatch()
 }
 
