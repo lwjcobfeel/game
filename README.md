@@ -234,6 +234,8 @@ ssh nas 'cd /srv/jianmahjong && ./rebuild.sh'
 
 ## 资源说明
 
+本项目基于「莲花广麻」（作者 BestGuo2020 / 我叫人员外婆，MIT 许可）改造，原项目的 MIT 版权声明已保留在 [LICENSE](./LICENSE) 中。
+
 示例头像由 [DiceBear Adventurer](https://www.dicebear.com/styles/adventurer/) 生成，原始设计作者为 Lisa Wischofsky，采用 CC BY 4.0 许可。其他素材版权归各自作者/项目所有。
 
 项目代码许可见 [LICENSE](./LICENSE)。
