@@ -70,7 +70,6 @@ const emit = defineEmits<{
   startLocal: []
   reenter: []
   abandonReentry: []
-  openReplay: []
   switchCharacter: []
   logoutAccount: []
   saveAccount: []
@@ -292,10 +291,6 @@ const abandonReentryHint = computed(() => currentRegion.value === 'jian'
             <b>{{ broke ? '重新开始' : '开始游戏' }}</b>
             <span>{{ startHint }}</span>
           </button>
-
-          <div class="lobby-links">
-            <button class="text-button" data-action-role="light" data-testid="open-replay" @click="$emit('openReplay')">对局回放 →</button>
-          </div>
         </div>
       </div>
     </div>
@@ -387,7 +382,6 @@ const abandonReentryHint = computed(() => currentRegion.value === 'jian'
 }
 .lobby-cta .start-button b { font-size: 25px; letter-spacing: .14em; text-indent: .14em; line-height: 1.15; }
 .lobby-cta .start-button span { margin-top: 2px; font-size: 11px; letter-spacing: .04em; }
-.lobby-cta .lobby-links { justify-content: center; margin-top: 0; }
 .lobby-reentry {
   display: flex;
   flex-direction: column;
@@ -651,7 +645,6 @@ const abandonReentryHint = computed(() => currentRegion.value === 'jian'
   .lobby-cta .start-button { width: min(380px, 100%); min-height: 40px; padding: 3px 12px 3px; }
   .lobby-cta .start-button b { font-size: 17px; line-height: 1.1; }
   .lobby-cta .start-button span { margin-top: 0; font-size: 9.5px; line-height: 1.2; }
-  .lobby-cta .lobby-links .text-button { font-size: 11px; }
   .region-bar { padding-bottom: 5px; gap: 4px 8px; }
   .region-blurb { display: none; }
   .region-steps li { padding: 1px 6px 1px 2px; }

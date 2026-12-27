@@ -28,7 +28,6 @@
 - **断点续玩**：每局发牌时记录牌山种子（洗好的一副环状牌墙 + 两次骰点）；对局中在每个回合决策前 / 出牌待响应时把完整盘面与恢复点写入存档快照（手牌、牌墙、弃牌、副露、精牌、当前行动者等），中途退出或刷新后点「开始游戏」从同一手牌继续（同一副牌山，不能靠重开换牌或反复坐庄）；若停在开局动画期间尚无快照，则用同一副牌山与同骰点重放发牌；一局结算后清掉快照与种子。设置里的「重置本轮进度」作废当前赛季存档并恢复起始资金（保留账号、赛区、角色解锁、图鉴与成就）。
 - **AI**：三名本地启发式 AI，按角色绑定不同的牌风数值（保留在 `src/game/core/local/rivalProfiles.ts`），不提供界面上的打法风格设置。AI 决策会按现行计分规则评估牌值：番型（七对/大七对 4 番、十三烂 2 番、七星 4 番）、德国 ×2 与 +5 底注、带精自摸封顶放行（已能触发 300 元封顶时把带精听牌视为真正听牌，不再把精当累赘）、博精按封顶后的实际收入估值（封顶后不再无上限追博精）。
 - **牌桌与表现**：Three.js 3D 牌桌、手牌/牌墙/弃牌/副露、骰子与翻精演出、听牌提示与待牌数量；三种主题（默认墨玉 `jade`、欢乐麻将 `happyMahjong`、红木金丝 `rosewood`）；移动端竖屏提示切换横屏。
-- **对局回放**：只保存在本机 IndexedDB，不上传服务器；支持查看、导出牌谱、导入牌谱、删除与保留场数策略。
 - **账号**：通过同源 `/api/account/*` 保存角色、余额、存入、赛区进度（赛区 / 赛季 / 对手池 / 已解锁角色 / 成就 / 排行榜开关）与未打完存档；本机 localStorage 缓存，离线可继续游玩并自动重试保存，云端已被其他设备更新时弹出冲突选择（保留本机 / 载入云端）。退出登录时若本机有未保存改动会先尝试保存，离线或保存失败则取消退出，避免丢进度。
 
 ### 当前主要规则
@@ -88,7 +87,7 @@
 
 ## 前端架构
 
-`App.vue` 只做应用级组合：装配大厅、牌桌 HUD、结算层、回放、账号与声明弹窗。界面通过 `GamePort`（`src/game/core/contracts/`）消费对局能力，吉安推精本地引擎实现在 `src/game/variants/jianan/`。
+`App.vue` 只做应用级组合：装配大厅、牌桌 HUD、结算层、账号与声明弹窗。界面通过 `GamePort`（`src/game/core/contracts/`）消费对局能力，吉安推精本地引擎实现在 `src/game/variants/jianan/`。
 
 ```text
 Vue 页面与组件
@@ -99,16 +98,14 @@ GamePort（core/contracts）
            ├─ 规则 / 番型 / 计分（core/rules、variants/jianan/jiananScoring、jiananRules）
            ├─ 状态 / 开局 / 回合编排 / 杠 / 结算（jiananState、jiananOpening、jiananTurnOrchestrator、jiananKong、jiananSettlement）
            ├─ 本地 AI 控制器与角色牌风数值（jiananControllers、core/local/rivalProfiles）
-           ├─ 金额换算（core/local/tableMoney）
-           └─ 回放录制钩子（game/replay）
+           └─ 金额换算（core/local/tableMoney）
 ```
 
 - `src/game/core/`：共享契约、规则、本地状态、控制器与表现层（音频、头像、布局与时机）。
 - `src/game/variants/jianan/`：吉安推精的规则、开局翻精、回合、杠、结算、选择器与 AI 控制器。
 - `src/game/shared/`：计时器、降级节奏、跟庄、AI 牌风数值、共享选择器与结算辅助。
-- `src/game/replay/`：回放录制与 IndexedDB 存储、导入导出、回放播放。
 - `src/account/`：云端账号接口客户端（`cloud/`）与本地账号状态（`local/`，同步、冲突、断点存档、重置进度）。
-- `src/components/`：大厅单卡、设置弹窗、账号弹窗、回放、结算、声明、牌桌 HUD 与 Three.js 场景。
+- `src/components/`：大厅单卡、设置弹窗、账号弹窗、结算、声明、牌桌 HUD 与 Three.js 场景。
 - `src/theme/`：主题清单、主题变量与展示配置；`src/startup/`：启动资源预加载；`style.css`：全局样式。
 
 ## 目录结构
@@ -147,7 +144,6 @@ GamePort（core/contracts）
 │  │  ├─ lobby/                  # LobbyView、AccountStatsCard、RivalProgressCard、LobbySettingsDialog
 │  │  ├─ account/                # AccountGate、AccountConflictDialog
 │  │  ├─ legal/                  # DisclaimerDialog、useDisclaimerGate
-│  │  ├─ replay/                 # ReplayListView、ReplayViewer、Timeline/EventLog/InfoBoard
 │  │  ├─ settlement/             # SettlementOverlay
 │  │  ├─ shell/                  # GameShellHeader、OrientationGate
 │  │  ├─ table/                  # GameTableHud 与 Three.js 子模块（table/three）
@@ -156,8 +152,7 @@ GamePort（core/contracts）
 │  ├─ game/
 │  │  ├─ core/                   # contracts / rules / controllers / local / presentation
 │  │  ├─ shared/                 # runtime / rules / selectors / settlement / ai
-│  │  ├─ variants/jianan/        # 吉安推精引擎与规则、AI、控制器
-│  │  └─ replay/                 # 回放录制、存储、导入导出与播放
+│  │  └─ variants/jianan/        # 吉安推精引擎与规则、AI、控制器
 │  └─ ...
 ├─ index.html
 ├─ vite.config.ts / tsconfig.json

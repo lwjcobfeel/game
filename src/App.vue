@@ -8,7 +8,6 @@ import LobbyView from './components/lobby/LobbyView.vue'
 import LobbySettingsDialog from './components/lobby/LobbySettingsDialog.vue'
 import SeasonFinalDialog from './components/lobby/SeasonFinalDialog.vue'
 import SettlementOverlay from './components/settlement/SettlementOverlay.vue'
-import ReplayListView from './components/replay/ReplayListView.vue'
 import { useJiananGame } from './game/variants/jianan/jiananGame'
 import { createActiveGamePort } from './game/core/contracts/activeGamePort'
 import { advanceMatchState } from './game/core/local/matchProgress'
@@ -57,14 +56,10 @@ import AccountGate from './components/account/AccountGate.vue'
 import AccountConflictDialog from './components/account/AccountConflictDialog.vue'
 import type { RoundResult } from './game/core/contracts/gamePort'
 import type { PlayerSeed } from './game/shared/runtime/localOpening'
-import { useReplayRecorder } from './game/replay/useReplayRecorder'
-import type { ReplayMatch, ReplayRound } from './game/replay/types'
 import { fetchRemoteAppBuild, isNewAppBuild, readOwnAppBuild } from './startup/appVersion'
 
 // 规则面板只在首次打开时加载；牌桌的 Three.js 场景由 GameTableHud 延迟加载。
 const RulesPanel = defineAsyncComponent(() => import('./components/RulesPanel.vue'))
-// 回放视图会拉起 3D 牌桌，按需加载。
-const ReplayViewer = defineAsyncComponent(() => import('./components/replay/ReplayViewer.vue'))
 
 const rulesOpen = ref(false)
 const settingsOpen = ref(false)
@@ -120,23 +115,12 @@ watch(() => localAccountStore.current.value?.characterId, (characterId) => {
   localHumanSeed.name = character?.name ?? HUMAN_SEED_NAME
   localHumanSeed.avatar = character?.avatar ?? defaultAvatarForSeat(0)
 })
-// ── 对局回放（只存本机 IndexedDB，不上服务器）──
-// 录制器在三个单机引擎之间共享：同一时刻只有所选玩法的引擎在跑，局序不会交错。
-const replay = useReplayRecorder({
-  meta: () => ({
-    rulesetId: selectedRule.value,
-    rulesetName: getRuleVariant(selectedRule.value).name,
-    themeName: tableThemeName.value,
-    humanSeat: 0,
-  }),
-})
 
 const jiananGame = useJiananGame({
   playSound: playEffect,
   playSoundAndWait: playEffectAndWait,
   countdownEnabled: false,
   humanPlayerSeed: localHumanSeed,
-  recorder: replay.hooks,
   // 单机翻精玩法统一走金额模式：全场固定 1 元场，引擎分数直接是余额（元）；无限局。
   getBaseAmount: () => DEFAULT_BASE_AMOUNT,
   infiniteRounds: true,
@@ -1041,17 +1025,6 @@ onUnmounted(() => {
   if (accountSyncTimer) clearInterval(accountSyncTimer)
   if (versionCheckTimer) clearInterval(versionCheckTimer)
 })
-// ── 对局回放：列表与查看（只读本机 IndexedDB）──
-const replayOpen = ref(false)
-const replayView = ref<{ match: ReplayMatch; rounds: ReplayRound[] } | null>(null)
-
-async function openReplay(matchId: string) {
-  const match = await replay.storage.loadMatch(matchId)
-  if (!match) return
-  const rounds = await replay.storage.loadRounds(matchId)
-  replayOpen.value = false
-  replayView.value = { match, rounds }
-}
 const showLobby = computed(() => phase.value === 'lobby')
 watch(showLobby, (value) => {
   if (value) {
@@ -1062,20 +1035,6 @@ watch(showLobby, (value) => {
     settingsOpen.value = false
   }
 }, { immediate: true })
-
-// 回放落库时机：场末按引擎最终 standings 记录名次；中途回大厅按已打完的局收尾（标「未完成」）。
-watch(matchFinished, (finished) => {
-  if (!finished) return
-  replay.finishAuto(standings.value.map((entry) => ({
-    seat: entry.playerIndex,
-    name: entry.name,
-    score: entry.score,
-    rank: entry.rank,
-  })))
-})
-watch(showLobby, (lobby) => {
-  if (lobby) replay.finishAuto()
-})
 
 watch(result, (value) => {
   if (value || !matchFinished.value) resultVisible.value = Boolean(value)
@@ -1117,7 +1076,7 @@ function changeTableTheme(theme: TableThemeName) {
 </script>
 
 <template>
-  <OrientationGate v-if="!replayOpen && !replayView" :theme-name="tableThemeName" />
+  <OrientationGate :theme-name="tableThemeName" />
   <main
     class="game-app"
     :class="[{ 'is-lobby': showLobby }, themePresentation.typography.headingClass]"
@@ -1232,7 +1191,6 @@ function changeTableTheme(theme: TableThemeName) {
         @start-local="startGameWithAudio"
         @reenter="reenterFromLobby"
         @abandon-reentry="abandonReentryFromLobby"
-        @open-replay="replayOpen = true"
         @dismiss-notice="lobbyNotice = ''"
         @switch-region="switchRegionFromLobby"
       />
@@ -1270,12 +1228,6 @@ function changeTableTheme(theme: TableThemeName) {
         @close="handleSeasonFinalLobby"
         @continue="handleSeasonFinalContinue"
       />
-      <ReplayListView
-        v-model:open="replayOpen"
-        :storage="replay.storage"
-        :available="replay.available.value"
-        @view="openReplay"
-      />
       <DisclaimerDialog
         :open="disclaimerGate.open.value"
         @accept="disclaimerGate.accept"
@@ -1294,12 +1246,6 @@ function changeTableTheme(theme: TableThemeName) {
       @open-rules="settingsOpen = false; rulesOpen = true"
       @reset-progress="resetLocalRoundProgress"
       @update:leaderboard-opt-out="localAccountStore.setLeaderboardOptOut($event)"
-    />
-    <ReplayViewer
-      v-if="replayView"
-      :match="replayView.match"
-      :rounds="replayView.rounds"
-      @close="replayView = null"
     />
     <AccountGate
       v-if="accountGateVisible"

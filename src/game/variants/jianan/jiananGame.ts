@@ -3,7 +3,6 @@
 import { computed, getCurrentInstance, onBeforeUnmount, ref, watch } from 'vue'
 import type { TileType } from '../../core/contracts/types'
 import { defineGamePort } from '../../core/contracts/gamePort'
-import type { ReplayFrameSource, ReplayRecorderHooks } from '../../replay/types'
 import { createLocalCountdownController } from '../../core/local/localCountdownController'
 import { createLocalTransientEventPresenter } from '../../core/local/localTransientEventPresenter'
 import { createMatchLifecycle } from '../../shared/runtime/matchLifecycle'
@@ -53,8 +52,6 @@ interface UseJiananGameOptions {
   /** 第一手前等待牌桌完成开局表现。 */
   waitForOpeningReady?: () => Promise<void>
   ruleset?: RuleSet
-  /** 对局回放录制钩子（可选；不传时零行为变化）。 */
-  recorder?: ReplayRecorderHooks
   /** 一局发完牌时回调（账号断点续玩存进度用）。 */
   onHandStarted?: (info: import('./jiananOpening').JiananHandStartedInfo) => void
   /** 中局每到一个稳定恢复点（轮到某家决策 / 刚出牌待响应）时回调，用于保存精确盘面快照。 */
@@ -80,7 +77,6 @@ export function useJiananGame({
   headless = false,
   waitForOpeningReady,
   ruleset = JIANAN_RULESET,
-  recorder,
   onHandStarted,
   onHandProgress,
   getBaseAmount,
@@ -111,27 +107,6 @@ export function useJiananGame({
         : null
     }
     : undefined
-
-  // ── 对局回放录制 ──
-  // 比广麻多带翻精结果（指示牌/精牌/替身/断点），回放才能还原牌山与牌面标记。
-  const replayFrame = (): ReplayFrameSource => ({
-    players: state.players,
-    wallLeft: state.wall.value.length,
-    headDrawn: state.wallHeadDrawn.value,
-    currentPlayer: state.currentPlayer.value,
-    round: state.round.value,
-    dealer: state.dealer.value,
-    honba: state.honba.value,
-    matchType: state.matchType.value,
-    diceValues: [...state.diceValues.value],
-    firstDice: state.firstDice.value ? [...state.firstDice.value] : undefined,
-    diceThrowerIndex: state.diceThrowerIndex.value,
-    wallBreakIndex: state.wallBreakIndex.value,
-    flipTile: state.flipTile.value,
-    jokerTiles: [...state.jokerTiles.value],
-    wildcardTiles: [...state.wildcardTiles.value],
-    flipStack: state.flipStack.value,
-  })
 
   let openingTimeline!: ReturnType<typeof createJiananOpening>
   let settlementTimeline!: ReturnType<typeof createJiananSettlement>
@@ -222,14 +197,6 @@ export function useJiananGame({
     state,
     later: timer.later,
   })
-  if (recorder) {
-    // 碰/吃/杠/胡的唯一统一出口。
-    const baseShowTableAction = transient.showTableAction
-    transient.showTableAction = (type, actorIndex, sourceIndex, tile, meldIndex) => {
-      baseShowTableAction(type, actorIndex, sourceIndex, tile, meldIndex)
-      recorder.tableAction({ type, actorIndex, sourceIndex, tile, meldIndex }, replayFrame())
-    }
-  }
   // 跟庄：开局第一圈，庄家首弃后三闲家各出一张同牌 → 庄家向三家各付底分。
   const followDealer = createFollowDealerTracker({
     players: state.players,
@@ -287,33 +254,6 @@ export function useJiananGame({
     stopCountdown: countdown.stop,
     followDealer,
   })
-  if (recorder) {
-    // 必须在创建编排器/动作控制器之前包装：它们按引用捕获这两个函数。
-    const baseDrawFor = tileFlowExecutor.drawFor
-    tileFlowExecutor.drawFor = async (playerIndex: number, fromTail = false) => {
-      const drawn = await baseDrawFor(playerIndex, fromTail)
-      if (drawn) {
-        const player = state.players[playerIndex]
-        const tile = player?.hand[player.drawnTileIndex] ?? player?.hand[player.hand.length - 1]
-        if (tile) recorder.draw({ seat: playerIndex, tile, fromTail }, replayFrame())
-      }
-      return drawn
-    }
-    const baseDiscardTile = tileFlowExecutor.discardTile
-    tileFlowExecutor.discardTile = (playerIndex: number, requestedIndex: number) => {
-      const before = state.players[playerIndex]?.discards.length ?? 0
-      baseDiscardTile(playerIndex, requestedIndex)
-      const player = state.players[playerIndex]
-      const tile = player && player.discards.length > before ? player.discards[player.discards.length - 1] : null
-      if (!tile) return
-      const last = state.lastDiscard.value
-      recorder.discard({
-        seat: playerIndex,
-        tile,
-        id: last && last.from === playerIndex ? last.id : Date.now(),
-      }, replayFrame())
-    }
-  }
 
   openingTimeline = createJiananOpening({
     state,
@@ -467,16 +407,6 @@ export function useJiananGame({
       flipStack: state.flipStack.value,
     },
   }))
-
-  // 对局回放：开局锚点（发牌/翻精完成）与局末亮牌快照，用 sync 刷新确保取到当下局面。
-  if (recorder) {
-    watch(state.phase, (phase) => {
-      if (phase === 'opening') recorder.roundStart(replayFrame())
-    }, { flush: 'sync' })
-    watch(state.result, (result) => {
-      if (result) recorder.roundEnd(result, replayFrame())
-    }, { flush: 'sync' })
-  }
 
   // 模拟测试里没有组件实例  // 模拟测试里没有组件实例，直接注册会触发 Vue 警告；与 useRemoteGame.ts 同款守卫。
   if (getCurrentInstance()) onBeforeUnmount(clearPresentation)
