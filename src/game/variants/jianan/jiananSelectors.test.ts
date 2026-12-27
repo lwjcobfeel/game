@@ -56,4 +56,30 @@ describe('吉安麻将听牌提示', () => {
     expect(selectors.userCurrentWaits.value?.any).toBe(false)
     expect(selectors.userCurrentWaits.value?.tiles.length).toBeGreaterThan(0)
   })
+
+  it('带精自摸：按结算至少一家被封顶 300 时才显示「胡」', () => {
+    // 七星十三烂（4 番）用副精 m3 当万能牌补（带精非德国）。
+    const hand: TileType[] = [
+      'east', 'south', 'west', 'north', 'red', 'green', 'white',
+      'm1', 'm3', 'm7', 'p2', 'p5', 'p8', 's1',
+    ]
+    const build = (discards: TileType[]) => {
+      const state = createJiananGameState()
+      state.jokerTiles.value = ['m2', 'm3']
+      state.wildcardTiles.value = []
+      state.phase.value = 'discard'
+      state.currentPlayer.value = 0
+      state.dealer.value = 0
+      state.userDrewThisTurn.value = true
+      state.players.push(
+        { ...player(0, [...hand]), discards },
+        player(1), player(2), player(3),
+      )
+      return createJiananSelectors(state)
+    }
+    // 博精 ×32（2 正 1 副）：七星 4 番 × 32 = 128 底，庄家自摸三家各付 512 → 全部封顶 300，允许带精自摸。
+    expect(build(['m2', 'm2', 'm3']).userCanHu.value).toBe(true)
+    // 博精 ×4（1 正）：七星 4 番 × 4 = 16 底，庄家自摸每家付 64，无人封顶 → 不允许。
+    expect(build(['m2']).userCanHu.value).toBe(false)
+  })
 })

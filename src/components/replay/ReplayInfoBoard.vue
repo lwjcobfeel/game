@@ -14,6 +14,11 @@ const props = defineProps<{
 const expanded = defineModel<boolean>('expanded', { default: false })
 const panelId = useId()
 
+/** 本局庄家姓名（回放 round.dealer 为绝对座位）。 */
+const dealerName = computed(() => {
+  const dealer = props.round?.dealer
+  return dealer === undefined ? '' : props.match.players[dealer]?.name ?? ''
+})
 /** 分数排名（不依赖引擎，纯按当前帧分数排）。 */
 const standings = computed(() => {
   const scores = props.frame?.scores ?? props.round?.anchor.scores ?? []
@@ -39,7 +44,8 @@ const standings = computed(() => {
       <button class="replay-info-close" aria-label="关闭分数" @click="expanded = false">×</button>
       <div class="replay-info-head">
         <strong>{{ round?.roundLabel ?? '—' }}</strong>
-        <span>本场 {{ round?.honba ?? 0 }}</span>
+        <span v-if="dealerName">庄家 {{ dealerName }}</span>
+        <span v-if="round?.honba">{{ round.honba }}连庄</span>
         <span>余 {{ frame?.wallLeft ?? 0 }}</span>
         <span>{{ formatTurn(frame?.turn ?? 1) }}</span>
       </div>

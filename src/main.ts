@@ -1,4 +1,4 @@
-import { createGamePreloader, type AssetProgress } from './startup/gameAssets'
+import { createGamePreloader, type AssetProgress, type GamePreloader } from './startup/gameAssets'
 
 const splash = document.querySelector<HTMLElement>('#game-startup')!
 const bar = splash.querySelector('progress')!
@@ -29,24 +29,24 @@ function showProgress(progress: AssetProgress) {
   })
 }
 
-let preload: () => Promise<void>
+let preloader: GamePreloader | undefined
 async function start() {
   retry.hidden = true
   status.textContent = '正在加载游戏资源'
   try {
-    if (!preload) {
+    if (!preloader) {
       const assets = JSON.parse(document.getElementById('game-asset-manifest')!.textContent!)
       if (!assets.length) throw new Error('资源清单为空')
-      preload = createGamePreloader(assets, showProgress)
+      preloader = createGamePreloader(assets, showProgress)
     }
-    await preload()
+    await preloader.preload()
   } catch (error) {
     cancelAnimationFrame(frame)
     status.textContent = '资源加载未完成'
-    if (!preload) console.error('资源清单加载失败', error)
-    detail.textContent = preload ? '请检查网络后重试' : '请刷新页面以获取最新版本'
+    if (!preloader) console.error('资源清单加载失败', error)
+    detail.textContent = preloader ? '请检查网络后重试' : '请刷新页面以获取最新版本'
     retry.hidden = false
-    retry.onclick = preload ? start : () => location.reload()
+    retry.onclick = preloader ? start : () => location.reload()
     return
   }
   status.textContent = '正在进入游戏大厅'
@@ -55,6 +55,13 @@ async function start() {
     mountGame()
     cancelAnimationFrame(frame)
     splash.remove()
+    // 语音等 deferred 资源不阻塞进场：进大厅 2 秒后在后台安静下载进缓存，失败不影响游戏。
+    // 首次未下全（弱网/离线）时在回网及稍后自动补拉，已成功的条目不会重复下载。
+    const warmDeferred = () => { void preloader?.preloadDeferred() }
+    window.setTimeout(warmDeferred, 2000)
+    window.setTimeout(warmDeferred, 30_000)
+    window.setTimeout(warmDeferred, 120_000)
+    window.addEventListener('online', warmDeferred)
   } catch (error) {
     console.error('游戏启动失败', error)
     status.textContent = '游戏启动失败'

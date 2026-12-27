@@ -240,9 +240,8 @@ export function createSettlementTimeline<E extends SettlementEndOptions, S exten
     const startWinCue = () => {
       if (serial !== currentSerial) return
       options.showTableAction(tableAction.type, winnerIndex, tableAction.sourceIndex, winTile, -1)
-      const winSound = isDiscardWin
-        ? 'hu.mp3'
-        : (options.getWinSound?.(context) ?? (endOptions.selfDraw ? 'zimo.mp3' : 'hu.mp3'))
+      const winSound = options.getWinSound?.(context)
+        ?? (endOptions.selfDraw ? 'zimo.mp3' : 'hu.mp3')
       options.playSound(winSound)
       options.later(activateWinEffect, cueLeadDuration + cueExitDuration)
     }

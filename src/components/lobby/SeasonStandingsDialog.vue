@@ -8,11 +8,13 @@ import {
   type RegionId,
 } from '../../game/core/local/tableCharacters'
 import { buildSeasonStandings, type SeasonStandingRow } from '../../game/core/local/seasonStandings'
+import { startingBalance } from '../../game/core/local/tableMoney'
 
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 
 const account = localAccountStore.current
+const seatBalance = startingBalance()
 
 const NEXT_REGION: Record<RegionId, RegionId | null> = {
   jian: 'jiangxi',
@@ -43,6 +45,7 @@ const rows = computed<SeasonStandingRow[]>(() => {
     usedRivalNames: match?.usedRivalNames,
     scores: match?.scores,
     banked: match?.banked,
+    roundsPlayed: match?.roundsPlayed,
     eliminated: match?.eliminated,
     started: started.value,
   })
@@ -73,11 +76,27 @@ function detailText(row: SeasonStandingRow): string {
   if (row.state === 'waiting') return '等待上场'
   if (row.state === 'defeated') {
     if (row.total === null) return '旧存档未记录出局金额'
-    return row.legacyRecord
-      ? `旧版出局记录（可能被截断）· 总资产 ${row.total} 元`
-      : `出局时总资产 ${row.total} 元 · 桌上余额 ${row.balance ?? 0} + 存入 ${row.banked ?? 0}`
+    if (row.legacyRecord) return `旧版出局记录（可能被截断）· 总资产 ${row.total} 元`
+    const rounds = row.rounds === null ? '出场局数未记录' : `出场 ${row.rounds} 局`
+    return `出局时 ${rounds} · 总资产 ${row.total} 元`
   }
-  return `桌上余额 ${row.balance ?? 0} + 存入 ${row.banked ?? 0}`
+  return `出场 ${row.rounds ?? 0} 局 · 总资产 ${row.total ?? 0} 元`
+}
+
+function detailTitle(row: SeasonStandingRow): string {
+  if (row.state === 'waiting') return '等待上场'
+  if (row.total === null) return '旧存档未记录出局金额'
+  const rounds = row.rounds === null ? '出场局数未记录' : `出场 ${row.rounds} 局`
+  const average = formatAverage(row.averageNet)
+  return `总资产 ${row.total} 元 = 桌上余额 ${row.balance ?? 0} + 存入 ${row.banked ?? 0}；${rounds}；${row.rounds === null ? '场均净收益不可算（局数未记录）' : `场均净收益 ${average} 元/局`}`
+}
+
+/** 场均净收益显示：保留 1 位小数，正数带 + 号。 */
+function formatAverage(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return '—'
+  const rounded = Math.round(value * 10) / 10
+  if (rounded === 0) return '0.0'
+  return rounded > 0 ? `+${rounded.toFixed(1)}` : rounded.toFixed(1)
 }
 </script>
 
@@ -104,14 +123,14 @@ function detailText(row: SeasonStandingRow): string {
 
       <div class="st-summary" data-testid="standings-summary">
         <span>我的名次 <b data-testid="standings-human-rank">{{ started && humanRow?.rank ? `第 ${humanRow.rank} 名` : '—' }}</b></span>
-        <span>总资产 <b>{{ humanRow?.total ?? 0 }}</b> 元</span>
-        <span class="st-formula">桌上余额 {{ humanRow?.balance ?? 0 }} + 存入 {{ humanRow?.banked ?? 0 }}</span>
+        <span>场均净收益 <b data-testid="standings-human-average" :class="{ 'st-neg': (humanRow?.averageNet ?? 0) < 0 }">{{ formatAverage(humanRow?.averageNet ?? null) }}</b> 元/局</span>
+        <span class="st-formula">（总资产 {{ humanRow?.total ?? 0 }} − 起始 {{ seatBalance }}）÷ 出场 {{ humanRow?.rounds ?? 0 }} 局</span>
         <span class="st-zone">{{ zoneHint }}</span>
       </div>
 
-      <p v-if="broke" class="st-note st-note-warn">已破产：重新开始新赛季后，才按新一季的总资产重新排名。</p>
-      <p v-else-if="!started" class="st-note">本赛季还没开局：开局后每打完一局，这里会按「桌上余额 + 存入」实时更新名次。</p>
-      <p v-else class="st-note">按「桌上余额 + 存入」总资产排名；被淘汰的对手定格在出局当局结算后的金额（亏损按负数计），未上场的暂不参与名次。</p>
+      <p v-if="broke" class="st-note st-note-warn">已破产：重新开始新赛季后，才按新一季的场均净收益重新排名。</p>
+      <p v-else-if="!started" class="st-note">本赛季还没开局：开局后每打完一局，这里会按「场均净收益」实时更新名次。</p>
+      <p v-else class="st-note">按「场均净收益 =（总资产 − 起始资金 {{ seatBalance }}）÷ 出场局数」排名，总资产 = 桌上余额 + 存入；已淘汰的对手定格在出局当局的金额与出场局数（亏损按负数计，旧记录没记局数的标注未记录、排在后面不占名次），未上场的暂不参与名次。</p>
 
       <ol class="st-list" data-testid="standings-list">
         <li
@@ -130,7 +149,7 @@ function detailText(row: SeasonStandingRow): string {
           <span class="st-rank">{{ row.rank ?? '—' }}</span>
           <img v-if="avatarOf(row.name)" class="st-avatar" :src="avatarOf(row.name)" alt="" aria-hidden="true" loading="lazy">
           <span v-else class="st-avatar st-avatar-empty" aria-hidden="true">{{ row.name.slice(0, 1) }}</span>
-          <span class="st-who">
+          <span class="st-who" :title="detailTitle(row)">
             <strong>
               {{ row.name }}
               <em v-if="row.state === 'human'" class="st-me">我</em>
@@ -138,11 +157,11 @@ function detailText(row: SeasonStandingRow): string {
             </strong>
             <small>{{ stateLabel(row) }} · {{ detailText(row) }}</small>
           </span>
-          <span class="st-total">
-            <template v-if="row.total !== null">
-              <b>{{ row.total }}</b><small>元</small>
+          <span class="st-total" :class="{ negative: (row.averageNet ?? 0) < 0 }">
+            <template v-if="row.averageNet !== null">
+              <b>{{ formatAverage(row.averageNet) }}</b><small>元/局</small>
             </template>
-            <small v-else class="st-waiting-label">{{ row.state === 'waiting' ? '未上场' : '—' }}</small>
+            <small v-else class="st-waiting-label">{{ row.state === 'waiting' ? '未上场' : '未记录' }}</small>
           </span>
         </li>
       </ol>
@@ -194,6 +213,7 @@ function detailText(row: SeasonStandingRow): string {
   font-size: 12.5px;
 }
 .st-summary b { color: #ffd873; font-size: 17px; font-variant-numeric: tabular-nums; }
+.st-summary b.st-neg { color: #ff9f8c; }
 .st-formula { color: #a9bcae; font-size: 11.5px; }
 .st-zone { margin-left: auto; color: #e9d09a; font-size: 11.5px; }
 .st-note { margin: 0 0 8px; color: #96a89d; font-size: 11.5px; line-height: 1.5; }
@@ -280,9 +300,11 @@ function detailText(row: SeasonStandingRow): string {
   white-space: nowrap;
 }
 .st-who small { overflow: hidden; color: #96a89d; font-size: 10.5px; text-overflow: ellipsis; white-space: nowrap; }
-.st-total { display: flex; align-items: baseline; gap: 2px; justify-content: flex-end; min-width: 56px; color: #ffd873; font-variant-numeric: tabular-nums; }
+.st-total { display: flex; align-items: baseline; gap: 2px; justify-content: flex-end; min-width: 84px; color: #ffd873; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .st-total b { font-size: 16px; }
 .st-total small { color: #c8b27c; font-size: 10px; font-weight: 600; }
+.st-total.negative { color: #ff9f8c; }
+.st-total.negative small { color: #d9a598; }
 .st-waiting-label { color: #8a9b90 !important; font-size: 10.5px !important; }
 @media (max-width: 640px) {
   .st-panel { padding: 14px 12px 14px; }
@@ -296,6 +318,7 @@ function detailText(row: SeasonStandingRow): string {
   .st-avatar { width: 26px; height: 26px; }
   .st-who strong { font-size: 12px; }
   .st-who small { font-size: 10px; }
+  .st-total { min-width: 72px; }
   .st-total b { font-size: 14px; }
 }
 </style>

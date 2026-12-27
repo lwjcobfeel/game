@@ -91,13 +91,24 @@ export function useJiananGame({
   const openingInstant = headless || instantOpening
 
   const state = createJiananGameState()
-  const selectors = createJiananSelectors(state, ruleset, { infiniteRounds })
+  const selectors = createJiananSelectors(state, ruleset, {
+    infiniteRounds,
+    isUserKongDraw: () => Boolean(turnOrchestrator?.isKongDraw(0)),
+  })
   const convertDeltas = getBaseAmount
     ? (deltas: number[]) => {
       const baseAmount = getBaseAmount()
       return typeof baseAmount === 'number' && Number.isFinite(baseAmount) && baseAmount > 0
         ? convertDeltasToYuan(deltas, baseAmount, ruleset.baseScore)
         : deltas
+    }
+    : undefined
+  const getWinCap = convertDeltas
+    ? () => {
+      const baseAmount = getBaseAmount?.()
+      return typeof baseAmount === 'number' && Number.isFinite(baseAmount) && baseAmount > 0
+        ? winCapAmount()
+        : null
     }
     : undefined
 
@@ -254,14 +265,7 @@ export function useJiananGame({
     getRoundLabel: () => selectors.roundLabel.value,
     ruleset,
     convertDeltas,
-    getWinCap: convertDeltas
-      ? () => {
-        const baseAmount = getBaseAmount?.()
-        return typeof baseAmount === 'number' && Number.isFinite(baseAmount) && baseAmount > 0
-          ? winCapAmount()
-          : null
-      }
-      : undefined,
+    getWinCap,
   })
 
   countdown = createLocalCountdownController({
@@ -347,7 +351,7 @@ export function useJiananGame({
     showTableAction: transient.showTableAction,
     showScoreFlow: transient.showScoreFlow,
     playSound: playPresentationSound,
-    // 明杠/补杠只由放杠者单独出 3 底分，暗杠三家各出 2 底分，并在金额模式下换算成元。
+    // 明杠/补杠只由放杠者单独出 30 底分（30 元），暗杠三家各出 20 底分（每家 20 元），并在金额模式下换算成元。
     scoreKong: (players: typeof state.players, kongPlayerIndex: number, type: 'discard' | 'concealed' | 'added', fromIndex?: number | null) => (
       applyKongScoreWithMoney(players, ruleset, kongPlayerIndex, type, fromIndex ?? null, convertDeltas)
     ),
@@ -379,6 +383,8 @@ export function useJiananGame({
     later: timer.later,
     ruleset,
     followDealer,
+    getWinCap,
+    convertDeltas,
     onProgress: (resume, passStates, passStateRound) => {
       if (!onHandProgress) return
       try {

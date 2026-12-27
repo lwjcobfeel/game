@@ -83,7 +83,7 @@ function isFourRedWin() {
 function addWinningDisplayTile() {
   if (!props.revealHands || !props.winPresentation?.tile) return
   if (isFourRedWin()) return
-  const layout = winDisplayLayout(props.winPresentation.winnerIndex)
+  const layout = effectLayout(props.winPresentation.winnerIndex)
   const group = new THREE.Group()
   const tile = makeFaceTile(props.winPresentation.tile)
   tile.position.set(layout.x, layout.y, layout.z + TILE_LAYER_Z)

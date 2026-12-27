@@ -29,6 +29,8 @@ export interface JiananAiTurnTaskView {
   jokerSubstitutes?: TileType[]
   /** 自己本局的牌河（推精博精判定用，普通数组可克隆）。 */
   selfDiscards?: TileType[]
+  /** 推精带精自摸放行（回合层预计算，纯布尔可克隆）。 */
+  jokerSelfDrawCap?: boolean
   /** 其余三家公开信息（牌河 + 副露），防守读牌用。 */
   opponents?: OpponentView[]
   /** 刚吃/碰完未摸牌：不能宣告自摸胡。 */
@@ -42,6 +44,7 @@ export interface JiananAiTurnTaskView {
 export interface JiananAiClaimTaskView {
   hand: TileType[]
   exposedMelds: number
+  melds?: Meld[]
   tile: TileType
   from: number
   canGang: boolean

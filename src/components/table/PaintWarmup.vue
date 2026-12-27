@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TingIcon from './TingIcon.vue'
 import type { TableThemeName } from './three/tableTheme'
 
 defineProps<{ themeName: TableThemeName }>()
@@ -22,7 +23,13 @@ const placeholderTileStyle = { backgroundImage: `url("${placeholderSrc}")` }
       <div class="table-controls" style="right: 2%; bottom: 2%">
         <div class="turn-action-row">
           <div class="action-bar">
-            <button type="button" class="action waiting-action"><b>听</b></button>
+            <div class="waiting-control">
+              <button type="button" class="action waiting-action"><TingIcon /></button>
+            </div>
+            <div class="waiting-control">
+              <button type="button" class="action waiting-action is-ting" aria-expanded="true"><TingIcon /></button>
+              <div class="waiting-tip compact-waiting-tip"><strong>听</strong><span>一万</span><em>2</em></div>
+            </div>
             <button type="button" class="action hu"><b>胡</b></button>
             <button type="button" class="action primary"><b>碰</b></button>
             <button type="button" class="action primary"><b>杠</b></button>
@@ -38,7 +45,6 @@ const placeholderTileStyle = { backgroundImage: `url("${placeholderSrc}")` }
       <div class="table-action-cue gang action-gang strength-strong action-from-left"><span>杠</span></div>
       <div class="table-action-cue action-peng strength-medium action-from-top"><span>碰</span></div>
       <div class="table-action-cue action-chi strength-medium action-from-bottom"><span>吃</span></div>
-      <div class="waiting-tip compact-waiting-tip"><strong>听</strong><span>一万</span><em>2</em></div>
       <div class="score-delta positive">+12</div>
       <div class="score-delta negative">-12</div>
       <div class="hand-rack playable">

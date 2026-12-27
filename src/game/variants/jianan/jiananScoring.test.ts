@@ -17,23 +17,23 @@ function makePlayers(): GamePlayer[] {
   }))
 }
 
-describe('杠分（推精：明杠/补杠由放杠者单独出 3 底分；暗杠其余三家各出 2 底分）', () => {
-  it('补杠：由碰牌时的出牌者单独付 300，其余两家不出', () => {
+describe('杠分（推精：明杠/补杠由放杠者单独出 30 底分；暗杠其余三家各出 20 底分）', () => {
+  it('补杠：由碰牌时的出牌者单独付 3000，其余两家不出', () => {
     const players = makePlayers()
     const deltas = JIANAN_RULESET.score.applyKongScore(players, 0, 'added', 3)
-    expect(players.map(({ score }) => score)).toEqual([2300, 2000, 2000, 1700])
+    expect(players.map(({ score }) => score)).toEqual([5000, 2000, 2000, -1000])
     expect(deltas).toEqual([
-      { playerIndex: 0, amount: 300 },
-      { playerIndex: 3, amount: -300 },
+      { playerIndex: 0, amount: 3000 },
+      { playerIndex: 3, amount: -3000 },
     ])
   })
-  it('明杠：仅点杠者单独付 300，其余两家不出', () => {
+  it('明杠：仅点杠者单独付 3000，其余两家不出', () => {
     const players = makePlayers()
     const deltas = JIANAN_RULESET.score.applyKongScore(players, 2, 'discard', 1)
-    expect(players.map(({ score }) => score)).toEqual([2000, 1700, 2300, 2000])
+    expect(players.map(({ score }) => score)).toEqual([2000, -1000, 5000, 2000])
     expect(deltas).toEqual([
-      { playerIndex: 2, amount: 300 },
-      { playerIndex: 1, amount: -300 },
+      { playerIndex: 2, amount: 3000 },
+      { playerIndex: 1, amount: -3000 },
     ])
   })
   it('明杠/补杠缺少放杠者时不结算', () => {
@@ -42,17 +42,17 @@ describe('杠分（推精：明杠/补杠由放杠者单独出 3 底分；暗杠
     expect(JIANAN_RULESET.score.applyKongScore(players, 2, 'added', null)).toEqual([])
     expect(players.map(({ score }) => score)).toEqual([2000, 2000, 2000, 2000])
   })
-  it('暗杠与风杠：其余三家各付 200', () => {
+  it('暗杠与风杠：其余三家各付 2000', () => {
     const concealed = makePlayers()
     JIANAN_RULESET.score.applyKongScore(concealed, 1, 'concealed')
-    expect(concealed[1].score).toBe(2600)
-    expect(concealed[0].score).toBe(1800)
-    expect(concealed[2].score).toBe(1800)
-    expect(concealed[3].score).toBe(1800)
+    expect(concealed[1].score).toBe(8000)
+    expect(concealed[0].score).toBe(0)
+    expect(concealed[2].score).toBe(0)
+    expect(concealed[3].score).toBe(0)
     const wind = makePlayers()
     JIANAN_RULESET.score.applyKongScore(wind, 3, 'concealed')
-    expect(wind[3].score).toBe(2600)
-    expect(wind[0].score).toBe(1800)
+    expect(wind[3].score).toBe(8000)
+    expect(wind[0].score).toBe(0)
   })
 })
 
@@ -92,11 +92,11 @@ describe('胡牌收付（applyWinScore）', () => {
     expect(players.map(({ score }) => score)).toEqual([1800, 1800, 2500, 1900])
   })
 
-  it('天胡（庄家）：三家各付底分×10（1000），赢家实收 3000', () => {
+  it('天胡（庄家）：三家各付 200 元（原始 20000），赢家实收 60000', () => {
     const players = makePlayers()
     const totalWon = applyWinScore(players, 0, openingWinPayments(), 0)
-    expect(totalWon).toBe(3000)
-    expect(players.map(({ score }) => score)).toEqual([5000, 1000, 1000, 1000])
+    expect(totalWon).toBe(60000)
+    expect(players.map(({ score }) => score)).toEqual([62000, -18000, -18000, -18000])
   })
 
   it('每家固定加计 bonusPerPayer：三家各加一份，点炮者不翻倍', () => {
@@ -108,12 +108,12 @@ describe('胡牌收付（applyWinScore）', () => {
     expect(players.map(({ score }) => score)).toEqual([700, 4700, 1300, 1300])
   })
 
-  it('地胡：庄家点炮也不翻倍，庄家那一笔同样只付 1000', () => {
+  it('地胡：庄家点炮也不翻倍，庄家那一笔同样只付 200 元', () => {
     const players = makePlayers()
     // 地胡 = 闲家（1）胡庄家（0）的首弃：dealerIndex 与 sourceIndex 都是 0。
     const totalWon = applyWinScore(players, 1, openingWinPayments(), 0, 0)
-    expect(totalWon).toBe(3000)
-    expect(players.map(({ score }) => score)).toEqual([1000, 5000, 1000, 1000])
+    expect(totalWon).toBe(60000)
+    expect(players.map(({ score }) => score)).toEqual([-18000, 62000, -18000, -18000])
   })
 })
 

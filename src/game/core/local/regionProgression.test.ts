@@ -328,10 +328,10 @@ describe('角色解锁与余钱购买', () => {
     expect(again.progression).toBe(result.progression)
   })
 
-  it('余钱 = 总资产（余额 + 存入）超过起始资金 1500 元的部分', () => {
-    expect(surplusMoney(1500, 0)).toBe(0)
-    expect(surplusMoney(1700, 0)).toBe(200)
-    expect(surplusMoney(1300, 400)).toBe(200)
+  it('余钱 = 总资产（余额 + 存入）超过起始资金 1000 元的部分', () => {
+    expect(surplusMoney(1000, 0)).toBe(0)
+    expect(surplusMoney(1700, 0)).toBe(700)
+    expect(surplusMoney(1300, 400)).toBe(700)
     expect(surplusMoney(100, 0)).toBe(0)
     expect(surplusMoney(-10, 0)).toBe(0)
   })
@@ -356,8 +356,8 @@ describe('角色解锁与余钱购买', () => {
     expect(buyCharacterWithSurplus({ progression: world, characterId: 'jizhou', balance: 2000, banked: 0 }).ok).toBe(false)
     expect(buyCharacterWithSurplus({ progression: world, characterId: 'w-japan', balance: 2000, banked: 0 }).error).toContain('已经解锁')
 
-    // 余钱不足（起始资金 1500，余额 1520 只剩 20 元余钱，不够省级 25 元）
-    const poor = buyCharacterWithSurplus({ progression: world, characterId: 'jx-nanchang', balance: 1520, banked: 0 })
+    // 余钱不足（起始资金 1000，余额 1020 只剩 20 元余钱，不够省级 25 元）
+    const poor = buyCharacterWithSurplus({ progression: world, characterId: 'jx-nanchang', balance: 1020, banked: 0 })
     expect(poor.ok).toBe(false)
     expect(poor.error).toContain('余钱不足')
 

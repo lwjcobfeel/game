@@ -3,9 +3,13 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 
 const gameDirectories = ['audio', 'avatars', 'effects', 'themes', 'tiles']
+/** 非启动必需资源：照常进缓存清单，但标记 deferred，不阻塞进入大厅，由启动后在后台下载。 */
+const deferredPrefixes = ['audio/voices/']
 
-function describe(path, bytes) {
-  return { path, size: bytes.byteLength, revision: createHash('sha256').update(bytes).digest('hex') }
+function describe(path, bytes, deferred = false) {
+  const entry = { path, size: bytes.byteLength, revision: createHash('sha256').update(bytes).digest('hex') }
+  if (deferred) entry.deferred = true
+  return entry
 }
 
 function publicAssets(root) {
@@ -16,7 +20,7 @@ function publicAssets(root) {
       const path = directory + '/' + file.name
       if (file.isDirectory()) visit(path)
       else if (!file.name.startsWith('.') && !/\.(?:md|txt)$/i.test(file.name) && file.name !== 'source.json') {
-        entries.push(describe(path, readFileSync(join(root, path))))
+        entries.push(describe(path, readFileSync(join(root, path)), deferredPrefixes.some(prefix => path.startsWith(prefix))))
       }
     }
   }

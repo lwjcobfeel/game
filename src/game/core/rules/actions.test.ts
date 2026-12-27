@@ -87,6 +87,7 @@ describe('performPeng 共享碰执行', () => {
     expect(players[2].melds[0]).toEqual({ type: 'peng', tile: 'p5', from: 0, tiles: ['p5', 'p5', 'p5'] })
     expect(players[0].discards).toEqual([])
     expect(ctx.currentPlayer.value).toBe(2)
+    expect(ctx.events).toContain('sound:voices/uncle/peng.mp3')
   })
 })
 

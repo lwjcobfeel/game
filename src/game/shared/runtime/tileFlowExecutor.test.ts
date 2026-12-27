@@ -47,4 +47,40 @@ describe('弃牌落牌声', () => {
     expect(state.lastDiscardSound.value).toBeInstanceOf(Promise)
     expect(routeDiscard).toHaveBeenCalledWith(0, 'm1')
   })
+
+  it('AI 出牌报牌用该座位的声线（座位 2 用大叔声），本家沿用默认男声', async () => {
+    vi.useFakeTimers()
+    try {
+      const makeState = () => ({
+        players: [0, 1, 2].map((seat) => ({
+          name: `P${seat}`, avatar: '', score: 1000, seat,
+          hand: ['m1'] as TileType[], discards: [], melds: [], redCount: 0, drawnTileIndex: 0,
+        })),
+        wall: { value: [] as TileType[] }, wallHeadDrawn: { value: 0 },
+        phase: { value: 'thinking' as const }, lastDiscard: { value: null },
+        lastDiscardSound: { value: null as Promise<void> | null },
+      })
+      const run = async (seat: number, state: ReturnType<typeof makeState>) => {
+        const playSound = vi.fn()
+        const playSoundAndWait = vi.fn(async () => {})
+        const executor = createTileFlowExecutor({
+          state,
+          controllers: [{}, {}, {}],
+          getTurnFlow: () => ({ markDrawSource: vi.fn(), clearDrawSource: vi.fn(), routeDiscard: vi.fn() }),
+          endDraw: vi.fn(), playSound, playSoundAndWait,
+          later: vi.fn(() => 1), stopCountdown: vi.fn(),
+        })
+        executor.discardTile(seat, 0)
+        await vi.advanceTimersByTimeAsync(100)
+        return { playSound, playSoundAndWait }
+      }
+      const ai = await run(2, makeState())
+      expect(ai.playSound).toHaveBeenCalledWith('dapai.mp3', 0.8)
+      expect(ai.playSoundAndWait).toHaveBeenCalledWith('voices/uncle/1m.mp3')
+      const human = await run(0, makeState())
+      expect(human.playSoundAndWait).toHaveBeenCalledWith('1m.mp3')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

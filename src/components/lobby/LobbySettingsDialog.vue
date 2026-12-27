@@ -5,17 +5,18 @@ import { BGM_TRACKS, useAudioControls } from '../../game/core/presentation/useAu
 import { TABLE_THEME_OPTIONS, type TableThemeName } from '../table/three/tableTheme'
 import { saveTableThemePreference } from '../table/three/tableThemePreference'
 import { THEME_PRESENTATIONS } from '../../theme/themePresentation'
+import { startingBalance } from '../../game/core/local/tableMoney'
 
 const props = withDefaults(defineProps<{
   open: boolean
   themeName: TableThemeName
-  /** 重置后恢复的起始资金（元）：1500 元。 */
+  /** 重置后恢复的起始资金（元）：1000 元。 */
   restartBalance?: number
   /** 当前账号是否已登录。 */
   hasAccount?: boolean
   /** 是否已退出排行榜（默认 false：参与排行榜）。 */
   leaderboardOptOut?: boolean
-}>(), { restartBalance: 1500, hasAccount: false, leaderboardOptOut: false })
+}>(), { restartBalance: startingBalance(), hasAccount: false, leaderboardOptOut: false })
 
 const emit = defineEmits<{
   close: []

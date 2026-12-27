@@ -44,11 +44,13 @@ import {
   bankExcessBalance,
   isBroke,
   normalizeRivalRoster,
+  quoteHumanReentry,
   resolveAiBankruptcies,
   resolveRivalProgress,
   startingBalance,
   type EliminatedRival,
 } from './game/core/local/tableMoney'
+import { isSavedMatchRulesOutdated } from './game/core/rules/rulesVersion'
 import { localAccountStore } from './account/local/localAccountStore'
 import AccountGate from './components/account/AccountGate.vue'
 import AccountConflictDialog from './components/account/AccountConflictDialog.vue'
@@ -104,7 +106,7 @@ if (initialThemeCandidate !== null && initialThemeCandidate !== initialTableThem
   canonicalUrl.searchParams.set('theme', initialTableTheme.theme)
   window.history.replaceState(window.history.state, '', canonicalUrl)
 }
-const { playEffect, playEffectAndWait, startBgm } = useAudio()
+const { playEffect, playEffectAndWait, startBgm, preloadTableVoices } = useAudio()
 
 // 本家昵称/头像跟账号选的角色走（未登录 / 未选时兜底「吉州薄酥」）。
 const localHumanSeed: PlayerSeed = {
@@ -176,9 +178,14 @@ const disclaimerGate = useDisclaimerGate()
 // ── 本地账号（登录 / 13 角色 / 余额 / 存入与未打完进度）──
 const switchingCharacter = ref(false)
 const accountProfile = computed(() => localAccountStore.current.value)
+/** 当前口径下有效的未完成存档：旧规则版本的存档视为已作废（由下方 watcher 清档并提示重开）。 */
+const activeSavedMatch = computed(() => {
+  const saved = accountProfile.value?.savedMatch
+  return saved && !isSavedMatchRulesOutdated(saved) ? saved : null
+})
 const accountCharacter = computed(() => characterById(accountProfile.value?.characterId))
 const accountBalance = computed(() => accountProfile.value?.balance ?? startingBalance())
-/** 破产恢复 / 新一轮起始资金：双方起始资金（1500 元，本家与对手同额）。 */
+/** 破产恢复 / 新一轮起始资金：双方起始资金（1000 元，本家与对手同额）。 */
 const restartBalance = computed(() => startingBalance())
 /** 破产结算面板提示：说明「重新开始」后将重开/降级到哪个赛区。 */
 const brokeHint = computed(() => {
@@ -189,13 +196,25 @@ const brokeHint = computed(() => {
 })
 /** 本家余额少于 1 元：破产，不能开下一局，只能「重新开始」。 */
 const localBroke = computed(() => isBroke(accountBalance.value))
+/**
+ * 破产待选「重新入场」：有存档（待入场状态）且总资产（存入 + 结算后余额，负余额照扣）≥ 起始资金。
+ * 结算面板与大厅共用；选重新入场后余额回到起始资金、剩余存入 = 总资产 − 起始资金；
+ * 放弃则清空存档按现行破产规则淘汰（存档清空后此处为 null）。
+ */
+const pendingReentry = computed(() => {
+  const saved = activeSavedMatch.value
+  if (!saved || !localBroke.value) return null
+  const quote = quoteHumanReentry(accountBalance.value, saved.banked?.[0] ?? 0, startingBalance())
+  if (!quote.canReenter) return null
+  return { ...quote, cost: startingBalance() }
+})
 const accountGateVisible = computed(() => (
   !accountProfile.value || !accountProfile.value.characterId || switchingCharacter.value
 ))
 const accountUsername = computed(() => accountProfile.value?.username ?? '')
 const accountStats = computed(() => accountProfile.value?.stats ?? null)
 const savedMatchLabel = computed(() => {
-  const saved = accountProfile.value?.savedMatch
+  const saved = activeSavedMatch.value
   if (!saved || localBroke.value) return ''
   if (saved.rulesetId !== 'jianan-legacy') return ''
   const ruleName = '吉安麻将·推精'
@@ -204,10 +223,12 @@ const savedMatchLabel = computed(() => {
   return `${ruleName} · 第 ${saved.round} 局 · 底注 ${DEFAULT_BASE_AMOUNT} 元 · 余额 ${saved.scores[0] ?? 0} 元${recordLabel}`
 })
 
-// 单机金额模式会话内状态：本轮 AI 循环已上场名单、四人存入（[本家, AI1, AI2, AI3]）、结算面板提示。
+// 单机金额模式会话内状态：本轮 AI 循环已上场名单、四人存入与出场局数（[本家, AI1, AI2, AI3]）、结算面板提示。
 const usedRivalNames = ref<string[]>([])
 const bankedRecords = ref<number[]>([0, 0, 0, 0])
-/** 本赛季已淘汰（被打光换下）对手的定格总资产，供大厅「赛区排名」展示（随存档保存）。 */
+/** 四家当前在座角色本赛季出场局数（每结算一局 +1，换人后新对手归零），排名按场均净收益算。 */
+const roundsPlayed = ref<number[]>([0, 0, 0, 0])
+/** 本赛季已淘汰（被打光换下）对手的定格总资产与出场局数，供大厅「赛区排名」展示（随存档保存）。 */
 const eliminatedRivals = ref<EliminatedRival[]>([])
 const localClearNotice = ref('')
 /** 大厅提示条：晋级 / 降级 / 卫冕 / 新解锁与成就（点 × 关闭）。 */
@@ -232,10 +253,40 @@ function formatRewards(unlocked: readonly TableCharacter[] = [], newAchievements
 /** 当前这一局的发牌种子（与存档一起保存，开局动画期间退出也能用同一副牌重开本局）。 */
 const currentHandSeed = ref<SavedHandSeed | null>(null)
 
+// 规则口径升级：读到旧版本存档时按新口径清档重开，避免新旧口径混在同一个赛季里算不清。
+// 必须等档案与云端确认一致（cloudSynced）后才判定：启动瞬间本机缓存可能还留着旧版本号的存档，
+// 此时直接清档并同步会拿旧缓存把云端已有的新存档覆盖掉（2026-12-27 事故）。
+watch(
+  [() => accountProfile.value?.savedMatch, () => localAccountStore.cloudSynced.value],
+  ([saved, synced]) => {
+    if (!synced) return
+    if (!isSavedMatchRulesOutdated(saved)) return
+    localAccountStore.clearSavedMatch()
+    usedRivalNames.value = []
+    bankedRecords.value = [0, 0, 0, 0]
+    roundsPlayed.value = [0, 0, 0, 0]
+    eliminatedRivals.value = []
+    currentHandSeed.value = null
+    localClearNotice.value = ''
+    lobbyNotice.value = '规则已更新：旧赛季存档已按新口径清空，请重新开始新赛季。'
+  },
+  { immediate: true },
+)
+
 /** 本家当前角色名（AI 对手池排除同名角色，通关进度按它算）。 */
 const accountCharacterName = computed(() => accountCharacter.value?.name ?? HUMAN_SEED_NAME)
-/** 开局后有未打完存档时不能换角色，破产重新开始（或清档）后才解锁。 */
-const canSwitchCharacter = computed(() => localBroke.value || !accountProfile.value?.savedMatch)
+/** 当前牌桌会用到的四人名单（开局后取实际在座名单，大厅有未完成存档时取存档名单），用于按桌预加载 AI 声线。 */
+const tableVoiceNames = computed(() => {
+  if (players.value.length) return players.value.map((player) => player.name)
+  const saved = activeSavedMatch.value
+  if (!saved) return []
+  return [accountCharacterName.value, ...saved.rivalNames]
+})
+watch(tableVoiceNames, (names) => {
+  if (names.length) preloadTableVoices(names)
+}, { immediate: true })
+/** 开局后有未打完存档时不能换角色，破产重新开始（或清档）后才解锁；破产待选重新入场仍属对局进行中。 */
+const canSwitchCharacter = computed(() => !activeSavedMatch.value || (localBroke.value && !pendingReentry.value))
 function openSwitchCharacter() {
   if (!canSwitchCharacter.value) return
   switchingCharacter.value = true
@@ -249,26 +300,28 @@ function switchRegionFromLobby(region: RegionId) {
   }
   usedRivalNames.value = []
   bankedRecords.value = [0, 0, 0, 0]
+  roundsPlayed.value = [0, 0, 0, 0]
   eliminatedRivals.value = []
   currentHandSeed.value = null
   localClearNotice.value = ''
   const rewardText = formatRewards([], result.newAchievements ?? [])
   lobbyNotice.value = rewardText ? `${result.notice ?? ''}　${rewardText}` : result.notice ?? ''
 }
-/** 当前在座的三家 AI 与余额/存入（取最近一次存档；破产时存档保留为闯关进度，所以也显示在座对手）。 */
+/** 当前在座的三家 AI 与余额/存入/出场局数（取最近一次存档；破产时存档保留为闯关进度，所以也显示在座对手）。 */
 const lobbyRivals = computed(() => {
-  const saved = accountProfile.value?.savedMatch
+  const saved = activeSavedMatch.value
   if (!saved) return []
   return saved.rivalNames.slice(0, 3).map((name, index) => ({
     name,
     avatar: characterAvatarByName(name) ?? '',
     balance: Math.round(Number(saved.scores[index + 1]) || 0),
     banked: Math.max(0, Math.round(Number(saved.banked?.[index + 1]) || 0)),
+    rounds: Math.max(0, Math.floor(Number(saved.roundsPlayed?.[index + 1]) || 0)),
   }))
 })
 /** 闯关进度：已击败对手数 / 可上场对手总数 / 还需淘汰多少个对手进入最后三人终局（破产保留进度）。 */
 const rivalProgress = computed(() => {
-  const saved = accountProfile.value?.savedMatch
+  const saved = activeSavedMatch.value
   return resolveRivalProgress({
     humanName: accountCharacterName.value,
     rivalNames: saved?.rivalNames ?? [],
@@ -279,8 +332,8 @@ const rivalProgress = computed(() => {
 /** 对手头像墙：本赛季对手池里谁在座、谁已被击败、谁还没上场。 */
 const rivalWall = computed(() => buildRivalWall({
   humanName: accountCharacterName.value,
-  rivalNames: accountProfile.value?.savedMatch?.rivalNames,
-  usedRivalNames: accountProfile.value?.savedMatch?.usedRivalNames,
+  rivalNames: activeSavedMatch.value?.rivalNames,
+  usedRivalNames: activeSavedMatch.value?.usedRivalNames,
   rosterNames: rivalPool.value,
 }))
 /** 牌桌顶栏徽章：还需淘汰多少个对手进入最后三人决赛。 */
@@ -291,6 +344,15 @@ const headerRivalLabel = computed(() => (
 ))
 
 // ── 本地账号：手动保存按钮 / 保存状态 / 多设备版本冲突选择 ──
+// 账号类一次性提示（云端被重置后自动载入云端最新进度、旧账号迁移冲突等）统一转成大厅提示条。
+watch(
+  () => localAccountStore.notice.value,
+  (text) => {
+    if (!text) return
+    const message = localAccountStore.consumeNotice()
+    if (message) lobbyNotice.value = message
+  },
+)
 const accountConflict = localAccountStore.conflict
 const accountSyncStatus = localAccountStore.syncStatus
 const accountDirty = localAccountStore.dirty
@@ -412,13 +474,14 @@ function loadCloudAccountProgress() {
   showAccountSaveFeedback('已载入云端进度')
 }
 
-/** 设置弹窗「重置本轮进度」：清空存档并恢复起始资金（1500 元），保留账号/角色/通关次数，方便从头重开。 */
+/** 设置弹窗「重置本轮进度」：清空存档并恢复起始资金（1000 元），保留账号/角色/通关次数，方便从头重开。 */
 function resetLocalRoundProgress() {
   if (!accountProfile.value) return
   const result = localAccountStore.resetRoundProgress()
   if (!result.ok) return
   usedRivalNames.value = []
   bankedRecords.value = [0, 0, 0, 0]
+  roundsPlayed.value = [0, 0, 0, 0]
   eliminatedRivals.value = []
   currentHandSeed.value = null
   localClearNotice.value = ''
@@ -459,6 +522,7 @@ function handleHandStarted(info: {
     rivalNames,
     usedRivalNames: usedRivalNames.value,
     banked: [...bankedRecords.value],
+    roundsPlayed: [...roundsPlayed.value],
     eliminated: eliminatedRivals.value.map((item) => ({ ...item })),
     ...(seed ? { handSeed: seed } : {}),
   }, { deferPush: true })
@@ -483,6 +547,7 @@ function handleHandProgress(snapshot: JiananHandSnapshot) {
     rivalNames,
     usedRivalNames: usedRivalNames.value,
     banked: [...bankedRecords.value],
+    roundsPlayed: [...roundsPlayed.value],
     eliminated: eliminatedRivals.value.map((item) => ({ ...item })),
     ...(currentHandSeed.value ? { handSeed: currentHandSeed.value } : {}),
     handSnapshot: snapshot,
@@ -496,15 +561,103 @@ function handleLocalRoundSettled(settled: RoundResult) {
   const seatBalance = startingBalance()
   const humanName = localHumanSeed.name
   let humanBalance = Math.round(Number(players.value[0]?.score) || 0)
+  const humanBanked = Math.max(0, Math.round(Number(bankedRecords.value[0]) || 0))
   const aiPlayers = players.value.slice(1, 4)
-  if (isBroke(humanBalance)) {
-    // 本家打光：中途破产，本轮赛季立即结束（市级重开 / 其余降一级，点「重新开始」时结算并重建对手池）。
-    // 角色解锁、图鉴与成就保留；余额按本局结算记 0（不足 1 元），存档清空避免续玩旧赛季。
+  const humanBroke = isBroke(humanBalance)
+  // 本局已打完：四家当前角色出场局数各 +1（用于场均净收益排名；换人后新对手在下方归零）。
+  roundsPlayed.value = roundsPlayed.value.map((count) => count + 1)
+  // AI 三家与本家每轮带同样的钱（全场固定 1 元场 1000 元）：
+  // - 余额不足 1 元的对手换下一位新对手（从本赛季对手池里按顺序补位，带起始资金上场、出场局数归零）；
+  //   只要有人换下，在场所有人（含本家）余额向起始资金对齐：超出部分自动存入，低于部分先用各自存入回补，避免老对手滚雪球又让存入闲置。
+  //   本家刚被打光时先跳过本家自动对齐（alignHuman=false）：改由玩家选择是否花起始资金重新入场。
+  // - 没有新对手可换（对手池里只剩最后两位对手）：进入赛区决赛，所有座位按「场均净收益 =（余额 + 存入 − 起始资金）÷ 出场局数」排名
+  //   （被打光者负余额与出场局数保留），避免后来上场的高强度对手因积蓄少被早场对手压住；
+  //   前 2 名晋级上一级（世界赛前 2 名卫冕，3/4 名降回全国），并解锁决赛中排名低于本家的对手。
+  let clears = 0
+  let outcome: ReturnType<typeof resolveAiBankruptcies> | null = null
+  if (aiPlayers.length === 3) {
+    outcome = resolveAiBankruptcies({
+      seats: aiPlayers.map((player, index) => ({
+        name: player.name,
+        balance: Math.round(Number(player.score) || 0),
+        banked: Math.max(0, Math.round(Number(bankedRecords.value[index + 1]) || 0)),
+        rounds: roundsPlayed.value[index + 1] ?? 0,
+      })),
+      usedRivalNames: usedRivalNames.value,
+      humanName,
+      humanBalance,
+      humanBanked,
+      humanRounds: roundsPlayed.value[0] ?? 0,
+      aiBalance: seatBalance,
+      rivalPool: rivalPool.value,
+      alignHuman: !humanBroke,
+    })
+    clears = outcome.clears
+  }
+  if (humanBroke && !outcome?.endgame) {
+    // 本家打光但总资产（结算后余额 + 存入，负余额照扣）≥ 起始资金：可消耗起始资金重新入场。
+    const quote = quoteHumanReentry(humanBalance, humanBanked, seatBalance)
+    if (quote.canReenter) {
+      // 待玩家选择：先按 AI 同局破产结果落位（含换人 / 对齐），记本局战绩并保留存入与负数余额存档，
+      // 刷新或回大厅后仍能选择「重新入场」或「放弃并淘汰」，不会退回上一手重打。
+      if (outcome) {
+        aiPlayers.forEach((player, index) => {
+          const seat = outcome!.seats[index]
+          if (!seat) return
+          player.name = seat.name
+          player.score = seat.balance
+          player.avatar = characterAvatarByName(seat.name) ?? player.avatar
+        })
+        bankedRecords.value = [
+          humanBanked,
+          ...outcome.seats.map((seat) => Math.max(0, Math.round(Number(seat.banked) || 0))),
+        ]
+        roundsPlayed.value = [
+          roundsPlayed.value[0] ?? 0,
+          ...outcome.seats.map((seat) => Math.max(0, Math.floor(Number(seat.rounds) || 0))),
+        ]
+        eliminatedRivals.value = [
+          ...eliminatedRivals.value,
+          ...(outcome.eliminated ?? []).map((item) => ({ ...item })),
+        ]
+        usedRivalNames.value = outcome.usedRivalNames
+      }
+      localAccountStore.applyRoundOutcome({ result: settled, balance: humanBalance, bankrupt: true })
+      const matchType = game.matchType.value
+      const next = advanceMatchState({
+        round: round.value,
+        dealer: dealer.value,
+        honba: honba.value,
+        matchType,
+        result: settled,
+        playerCount: players.value.length || 4,
+        infinite: true,
+      })
+      const finalRoster = players.value.slice(1, 4).map((player) => player.name)
+      localAccountStore.saveMatchProgress({
+        rulesetId: selectedRule.value,
+        baseAmount: DEFAULT_BASE_AMOUNT,
+        round: next.round,
+        dealer: next.dealer,
+        honba: next.honba,
+        scores: players.value.map((player) => Math.round(Number(player.score) || 0)),
+        rivalNames: finalRoster.length === 3
+          ? finalRoster
+          : normalizeRivalRoster(undefined, usedRivalNames.value, humanName, rivalPool.value).rivalNames,
+        usedRivalNames: usedRivalNames.value,
+        banked: [...bankedRecords.value],
+        roundsPlayed: [...roundsPlayed.value],
+        eliminated: eliminatedRivals.value.map((item) => ({ ...item })),
+      })
+      return
+    }
+    // 总资产不足起始资金：判定淘汰，沿用现行破产规则（市级重开 / 其余降一级，点「重新开始」时结算并重建对手池）。
+    // 角色解锁、图鉴与成就保留；余额按本局结算记入（不足 1 元），存档清空避免续玩旧赛季。
     localAccountStore.applyRoundOutcome({ result: settled, balance: humanBalance, bankrupt: true })
     localAccountStore.clearSavedMatch()
-    currentHandSeed.value = null
     usedRivalNames.value = []
     bankedRecords.value = [0, 0, 0, 0]
+    roundsPlayed.value = [0, 0, 0, 0]
     eliminatedRivals.value = []
     const region = currentRegion.value
     const target = RELEGATION_TARGET[region]
@@ -513,86 +666,69 @@ function handleLocalRoundSettled(settled: RoundResult) {
       : `中途破产 · 将降级至${REGIONS[target].name}（按该级起始资金重新发放，角色解锁、图鉴与成就保留），回大厅点「重新开始」`
     return
   }
-  // AI 三家与本家每轮带同样的钱（全场固定 1 元场 1500 元）：
-  // - 余额不足 1 元的对手换下一位新对手（从本赛季对手池里按顺序补位，带起始资金上场）；
-  //   只要有人换下，在场所有人（含本家）余额向起始资金对齐：超出部分自动存入，低于部分先用各自存入回补，避免老对手滚雪球又让存入闲置。
-  // - 没有新对手可换（对手池里只剩最后两位对手）：进入赛区决赛，所有座位按「结算后余额 + 存入」总资产排名（被打光者负余额保留）；
-  //   前 2 名晋级上一级（世界赛前 2 名卫冕，3/4 名降回全国），并解锁决赛中排名低于本家的对手。
-  let clears = 0
-  if (aiPlayers.length === 3) {
-    const outcome = resolveAiBankruptcies({
-      seats: aiPlayers.map((player, index) => ({
-        name: player.name,
-        balance: Math.round(Number(player.score) || 0),
-        banked: Math.max(0, Math.round(Number(bankedRecords.value[index + 1]) || 0)),
-      })),
-      usedRivalNames: usedRivalNames.value,
-      humanName,
-      humanBalance,
-      humanBanked: Math.max(0, Math.round(Number(bankedRecords.value[0]) || 0)),
-      aiBalance: seatBalance,
-      rivalPool: rivalPool.value,
+  if (outcome?.endgame) {
+    const standings = outcome.standings
+    const humanStanding = standings.find((item) => item.isHuman)
+    const humanRank = humanStanding?.rank ?? standings.length
+    // 赛区结算：晋级 / 留级 / 卫冕 / 降级，解锁被击败对手，刷新成就，余额回到起始资金并清空存档。
+    const finish = localAccountStore.finishRegionSeason({
+      standings: standings.map((item) => ({ name: item.name, isHuman: item.isHuman, rank: item.rank })),
+      humanRank,
     })
-    clears = outcome.clears
-    if (outcome.endgame) {
-      const standings = outcome.standings
-      const humanStanding = standings.find((item) => item.isHuman)
-      const humanRank = humanStanding?.rank ?? standings.length
-      // 赛区结算：晋级 / 留级 / 卫冕 / 降级，解锁被击败对手，刷新成就，余额回到起始资金并清空存档。
-      const finish = localAccountStore.finishRegionSeason({
-        standings: standings.map((item) => ({ name: item.name, isHuman: item.isHuman, rank: item.rank })),
-        humanRank,
-      })
-      const current = localAccountStore.current.value
-      const nextPool = current?.progression.rivalPool ?? rivalPool.value
-      const freshRoster = normalizeRivalRoster(undefined, [], humanName, nextPool)
-      aiPlayers.forEach((player, index) => {
-        const name = freshRoster.rivalNames[index] ?? player.name
-        player.name = name
-        player.score = seatBalance
-        player.avatar = characterAvatarByName(name) ?? player.avatar
-      })
-      humanBalance = seatBalance
-      players.value[0].score = seatBalance
-      bankedRecords.value = [0, 0, 0, 0]
-      eliminatedRivals.value = []
-      usedRivalNames.value = freshRoster.usedRivalNames
-      // 夺冠的 clears +1 已由 finishRegionSeason 记入；这里只记本局存入与牌局成就，避免重复 +1
-      const roundEffects = localAccountStore.applyRoundOutcome({ result: settled, balance: humanBalance, clears: 0 })
-      const rewardText = formatRewards(
-        [...(finish.unlocked ?? []), ...roundEffects.unlocked],
-        [...(finish.newAchievements ?? []), ...roundEffects.newAchievements],
-      )
-      const baseNotice = finish.ok && finish.outcome
-        ? finish.outcome.notice
-        : `决赛结束 · 第 ${humanRank} 名，新一季重新出发`
-      const fullNotice = rewardText ? `${baseNotice}　${rewardText}` : baseNotice
-      localClearNotice.value = fullNotice
-      lobbyNotice.value = fullNotice
-      currentHandSeed.value = null
-      return
-    }
-    if (outcome.replaced) {
-      aiPlayers.forEach((player, index) => {
-        const seat = outcome.seats[index]
-        if (!seat) return
-        player.name = seat.name
-        player.score = seat.balance
-        player.avatar = characterAvatarByName(seat.name) ?? player.avatar
-      })
-      humanBalance = outcome.humanBalance
-      players.value[0].score = humanBalance
-      bankedRecords.value = [
-        outcome.humanBanked,
-        ...outcome.seats.map((seat) => Math.max(0, Math.round(Number(seat.banked) || 0))),
-      ]
-      eliminatedRivals.value = [
-        ...eliminatedRivals.value,
-        ...(outcome.eliminated ?? []).map((item) => ({ ...item })),
-      ]
-      usedRivalNames.value = outcome.usedRivalNames
-      localClearNotice.value = `有人被打光换人：超出 ${seatBalance} 元自动存入，低于的用存入补足（不足补多少算多少）`
-    }
+    const current = localAccountStore.current.value
+    const nextPool = current?.progression.rivalPool ?? rivalPool.value
+    const freshRoster = normalizeRivalRoster(undefined, [], humanName, nextPool)
+    aiPlayers.forEach((player, index) => {
+      const name = freshRoster.rivalNames[index] ?? player.name
+      player.name = name
+      player.score = seatBalance
+      player.avatar = characterAvatarByName(name) ?? player.avatar
+    })
+    humanBalance = seatBalance
+    players.value[0].score = seatBalance
+    bankedRecords.value = [0, 0, 0, 0]
+    roundsPlayed.value = [0, 0, 0, 0]
+    eliminatedRivals.value = []
+    usedRivalNames.value = freshRoster.usedRivalNames
+    // 夺冠的 clears +1 已由 finishRegionSeason 记入；这里只记本局存入与牌局成就，避免重复 +1
+    const roundEffects = localAccountStore.applyRoundOutcome({ result: settled, balance: humanBalance, clears: 0 })
+    const rewardText = formatRewards(
+      [...(finish.unlocked ?? []), ...roundEffects.unlocked],
+      [...(finish.newAchievements ?? []), ...roundEffects.newAchievements],
+    )
+    const baseNotice = finish.ok && finish.outcome
+      ? finish.outcome.notice
+      : `决赛结束 · 第 ${humanRank} 名，新一季重新出发`
+    const fullNotice = rewardText ? `${baseNotice}　${rewardText}` : baseNotice
+    localClearNotice.value = fullNotice
+    lobbyNotice.value = fullNotice
+    currentHandSeed.value = null
+    return
+  }
+  if (outcome?.replaced) {
+    aiPlayers.forEach((player, index) => {
+      const seat = outcome!.seats[index]
+      if (!seat) return
+      player.name = seat.name
+      player.score = seat.balance
+      player.avatar = characterAvatarByName(seat.name) ?? player.avatar
+    })
+    humanBalance = outcome.humanBalance
+    players.value[0].score = humanBalance
+    bankedRecords.value = [
+      outcome.humanBanked,
+      ...outcome.seats.map((seat) => Math.max(0, Math.round(Number(seat.banked) || 0))),
+    ]
+    roundsPlayed.value = [
+      roundsPlayed.value[0] ?? 0,
+      ...outcome.seats.map((seat) => Math.max(0, Math.floor(Number(seat.rounds) || 0))),
+    ]
+    eliminatedRivals.value = [
+      ...eliminatedRivals.value,
+      ...(outcome.eliminated ?? []).map((item) => ({ ...item })),
+    ]
+    usedRivalNames.value = outcome.usedRivalNames
+    localClearNotice.value = `有人被打光换人：超出 ${seatBalance} 元自动存入，低于的用存入补足（不足补多少算多少）`
   }
   localAccountStore.applyRoundOutcome({ result: settled, balance: humanBalance, clears })
   const matchType = game.matchType.value
@@ -618,18 +754,20 @@ function handleLocalRoundSettled(settled: RoundResult) {
       : normalizeRivalRoster(undefined, usedRivalNames.value, humanName, rivalPool.value).rivalNames,
     usedRivalNames: usedRivalNames.value,
     banked: [...bankedRecords.value],
+    roundsPlayed: [...roundsPlayed.value],
     eliminated: eliminatedRivals.value.map((item) => ({ ...item })),
   })
 }
 
 function resumeSavedMatch() {
-  const saved = accountProfile.value?.savedMatch
+  const saved = activeSavedMatch.value
   if (!saved || accountGateVisible.value || localBroke.value) return
   if (saved.rulesetId !== 'jianan-legacy') return
   selectedRule.value = saved.rulesetId
   const roster = normalizeRivalRoster(saved.rivalNames, saved.usedRivalNames, localHumanSeed.name, rivalPool.value)
   usedRivalNames.value = roster.usedRivalNames
   bankedRecords.value = [0, 1, 2, 3].map((index) => Math.max(0, Math.round(Number(saved.banked?.[index]) || 0)))
+  roundsPlayed.value = [0, 1, 2, 3].map((index) => Math.max(0, Math.floor(Number(saved.roundsPlayed?.[index]) || 0)))
   eliminatedRivals.value = (saved.eliminated ?? []).map((item) => ({ ...item }))
   currentHandSeed.value = normalizeHandSeed(saved.handSeed)
   localClearNotice.value = ''
@@ -657,6 +795,8 @@ function resumeSavedMatch() {
 }
 
 function startNewLocalMoneyMatch() {
+  // 有待选择重新入场的存档时不能直接走「重新开始」绕过选择（须由结算面板 / 大厅的重新入场或放弃按钮处理）。
+  if (pendingReentry.value) return
   const wasBroke = localBroke.value
   if (wasBroke) {
     // 破产结算：市级强制重开、其余降一级（按该级起始资金重新发放，不带上级余额）；保留解锁/图鉴/成就。
@@ -676,6 +816,7 @@ function startNewLocalMoneyMatch() {
   const roster = normalizeRivalRoster(undefined, [], localHumanSeed.name, pool)
   usedRivalNames.value = roster.usedRivalNames
   bankedRecords.value = [0, 0, 0, 0]
+  roundsPlayed.value = [0, 0, 0, 0]
   eliminatedRivals.value = []
   // 新开一局：本家带当前余额（新赛季即起始资金），三家 AI 带起始余额（无限局，打到破产或进决赛）。
   startGame('east', {
@@ -683,6 +824,80 @@ function startNewLocalMoneyMatch() {
     scores: [balance, seatBalance, seatBalance, seatBalance],
     rivalNames: roster.rivalNames,
   })
+}
+
+/** 把重新入场结果同步到牌局会话（余额 / 存入 / 三家对手），并提示入场信息。 */
+function applyReenteredState(result: {
+  balance?: number
+  banked?: number
+  seats?: Array<{ balance?: number; banked?: number }>
+}): void {
+  const seats = result.seats ?? []
+  const bankedAfter = Math.max(0, Math.round(Number(result.banked) || 0))
+  bankedRecords.value = [
+    bankedAfter,
+    ...seats.map((seat) => Math.max(0, Math.round(Number(seat.banked) || 0))),
+  ]
+  const humanBalance = Math.round(Number(result.balance) || 0)
+  if (players.value.length) {
+    players.value[0].score = humanBalance
+    seats.forEach((seat, index) => {
+      const player = players.value[index + 1]
+      if (player) player.score = Math.round(Number(seat.balance) || 0)
+    })
+  }
+  const cap = startingBalance()
+  localClearNotice.value = bankedAfter > 0
+    ? `已消耗 ${cap} 元重新入场：余额 ${humanBalance} 元，剩余存入 ${bankedAfter} 元`
+    : `已消耗 ${cap} 元重新入场：余额 ${humanBalance} 元`
+}
+
+/** 结算面板：花起始资金重新入场（全桌按换人规则对齐后继续本赛季，下一局开始带起始资金）。 */
+function handleReenterFromSettlement() {
+  const result = localAccountStore.reenterAfterBankruptcy()
+  if (!result.ok) {
+    localClearNotice.value = result.error ?? '重新入场失败'
+    return
+  }
+  applyReenteredState(result)
+}
+
+/** 结算面板：放弃重新入场（判定淘汰），沿用现行破产规则，回大厅点「重新开始」结算降级 / 重开。 */
+function handleAbandonReentry() {
+  localAccountStore.clearSavedMatch()
+  currentHandSeed.value = null
+  usedRivalNames.value = []
+  bankedRecords.value = [0, 0, 0, 0]
+  roundsPlayed.value = [0, 0, 0, 0]
+  eliminatedRivals.value = []
+  localClearNotice.value = ''
+}
+
+/** 大厅（刷新后仍保留待入场存档）：花起始资金重新入场，并直接接着本赛季下一局。 */
+function reenterFromLobby() {
+  if (updateReady.value) {
+    applyAppUpdateNow()
+    return
+  }
+  const result = localAccountStore.reenterAfterBankruptcy()
+  if (!result.ok) {
+    lobbyNotice.value = result.error ?? '重新入场失败'
+    return
+  }
+  applyReenteredState(result)
+  lobbyNotice.value = ''
+  localClearNotice.value = ''
+  resumeSavedMatch()
+}
+
+/** 大厅：放弃重新入场（判定淘汰），按现行破产规则结算（市级重开 / 其余降一级）并开新赛季。 */
+function abandonReentryFromLobby() {
+  const result = localAccountStore.handleBankruptcy()
+  if (!result.ok) return
+  const rewardText = formatRewards([], result.newAchievements ?? [])
+  const notice = result.notice ?? ''
+  lobbyNotice.value = rewardText ? `${notice}　${rewardText}` : notice
+  startNewLocalMoneyMatch()
 }
 
 async function logoutLocalAccount() {
@@ -695,6 +910,7 @@ async function logoutLocalAccount() {
   switchingCharacter.value = false
   usedRivalNames.value = []
   bankedRecords.value = [0, 0, 0, 0]
+  roundsPlayed.value = [0, 0, 0, 0]
   eliminatedRivals.value = []
   currentHandSeed.value = null
   localClearNotice.value = ''
@@ -707,7 +923,7 @@ function startGameWithAudio() {
     applyAppUpdateNow()
     return
   }
-  const saved = accountProfile.value?.savedMatch
+  const saved = activeSavedMatch.value
   // 有未打完的存档且未破产：点「开始游戏」直接接着上次对局进入牌桌；
   // 要重开新一轮，走设置里的「重置本轮进度」清档后再点开始。
   if (saved && !localBroke.value && saved.rulesetId === 'jianan-legacy') {
@@ -832,6 +1048,12 @@ const headerBaseLabel = computed(() => (
 ))
 /** 牌桌座位/结算的分数单位：单机金额模式按「元」显示。 */
 const tableScoreUnit = '元'
+/** 顶栏局数胶囊里的庄家角色名：按本局庄家座位（0..3）取在座角色名，取不到时不显示庄家段。 */
+const headerDealerName = computed(() => {
+  const seat = Math.round(Number(dealer.value))
+  if (!Number.isInteger(seat) || seat < 0) return ''
+  return players.value[seat]?.name ?? ''
+})
 
 
 function changeTableTheme(theme: TableThemeName) {
@@ -863,6 +1085,7 @@ function changeTableTheme(theme: TableThemeName) {
         :match-name="matchName"
         :round-label="roundLabel"
         :honba="honba"
+        :dealer-name="headerDealerName"
         :base-label="headerBaseLabel"
         :rival-label="headerRivalLabel"
         :theme-name="tableThemeName"
@@ -953,10 +1176,13 @@ function changeTableTheme(theme: TableThemeName) {
         :sync-label="accountSyncLabel"
         :sync-tone="accountSyncTone"
         :save-busy="accountSaveBusy"
+        :pending-reentry="pendingReentry"
         @switch-character="openSwitchCharacter"
         @logout-account="logoutLocalAccount"
         @save-account="saveAccountNow"
         @start-local="startGameWithAudio"
+        @reenter="reenterFromLobby"
+        @abandon-reentry="abandonReentryFromLobby"
         @open-replay="replayOpen = true"
         @dismiss-notice="lobbyNotice = ''"
         @switch-region="switchRegionFromLobby"
@@ -978,9 +1204,14 @@ function changeTableTheme(theme: TableThemeName) {
         :local-broke="localBroke"
         :restart-balance="restartBalance"
         :broke-hint="brokeHint"
+        :reentry-available="Boolean(pendingReentry)"
+        :reentry-total="pendingReentry?.total ?? 0"
+        :reentry-banked-after="pendingReentry?.banked ?? 0"
         :settlement-notice="localClearNotice"
         @next-round="handleNextRound"
         @return-to-lobby="handleReturnToLobby"
+        @reenter="handleReenterFromSettlement"
+        @abandon-reentry="handleAbandonReentry"
       />
       <ReplayListView
         v-model:open="replayOpen"

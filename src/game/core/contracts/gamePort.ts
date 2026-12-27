@@ -122,6 +122,8 @@ export interface RoundResult {
   scoreChanges?: RoundScoreChange[]
   /** 吉安推精：各家「牌 / 精」拆分，供结算面板逐家注明精出多少、牌出多少。 */
   scoreBreakdown?: RoundScoreBreakdown[]
+  /** 吉安推精：胡牌项被封顶（另一家/每家最多出 300 元，被打爆）的输家座位；结算面板给这些角色标「爆」。 */
+  winCappedPlayerIndexes?: number[]
   tenpai?: number[]
   dealerTenpai?: boolean
   fourRed?: boolean

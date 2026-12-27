@@ -14,7 +14,6 @@ import {
   isQiXingShiSanLan,
   isSevenPairs,
   isShiSanLan,
-  isThirteenOrphans,
   isWinningHand,
   JIANAN_RULESET,
   nextInSequence,
@@ -195,25 +194,11 @@ describe('十三烂 / 七星十三烂', () => {
   })
 })
 
-describe('十三幺', () => {
+describe('吉安麻将不设十三幺', () => {
   const terminals: TileType[] = ['m1', 'm9', 'p1', 'p9', 's1', 's9', 'east', 'south', 'west', 'north', 'red', 'green', 'white']
-  it('13 种幺九/字牌全有且其一成对', () => {
-    expect(isThirteenOrphans([...terminals, 'm1'])).toBe(true)
-    expect(evaluateBasePattern([...terminals, 'm1'], 0, JOKERS)).toEqual({ pattern: 'thirteenOrphans', fan: 8 })
-  })
-  it('十三幺：精牌可替补缺失的幺九牌', () => {
-    // 缺 s9，由精牌 m2 替补成 s9；m3 替补成对子。
-    const hand: TileType[] = [...terminals.filter((tile) => tile !== 's9'), 'm2', 'm3']
-    const jokers: TileType[] = ['m2', 'm3']
-    expect(isThirteenOrphans(hand, jokers, [], ['white'])).toBe(true)
-    expect(evaluateBasePattern(hand, 0, jokers, [], ['white'])).toEqual({ pattern: 'thirteenOrphans', fan: 8 })
-  })
-  it('缺一种幺九且无精可替补不成立', () => {
-    const hand: TileType[] = [...terminals.filter((tile) => tile !== 's9'), 'east', 'west']
-    expect(isThirteenOrphans(hand)).toBe(false)
-  })
-  it('重复的非幺九牌不成立', () => {
-    expect(isThirteenOrphans([...terminals, 'm2'])).toBe(false)
+  it('13 种幺九/字牌全有且其一成对不再算胡牌', () => {
+    expect(evaluateBasePattern([...terminals, 'm1'], 0, JOKERS)).toBeNull()
+    expect(isWinningHand([...terminals, 'm1'], 0, JOKERS)).toBe(false)
   })
 })
 
@@ -221,21 +206,21 @@ describe('番数与收付', () => {
   const pingHu: TileType[] = ['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'p2', 'p3', 'p4', 's7', 's7', 's7', 'east', 'east']
   const sevenPairs: TileType[] = ['m1', 'm1', 'm2', 'm2', 'm3', 'm3', 'p1', 'p1', 'p2', 'p2', 's7', 's7', 'east', 'east']
 
-  it('天胡：10 番，三家各付底分×10，不计庄/自摸', () => {
+  it('天胡：三家各付底分×200（1 元场每家 200 元），不计庄/自摸', () => {
     const score = scoreFan(pingHu, 0, JOKERS, {
       dealer: true, selfDraw: true, robbedKong: false, kongBloom: false, tianhu: true, dihu: false,
     })!
-    expect(score.fan).toBe(10)
-    expect(score.patterns).toEqual([{ label: '天胡', multiplier: 10 }])
-    expect(score.settlement).toEqual({ H: 1000, dealerPays: 1000, nonDealerPays: 1000, total: 3000, flat: true })
+    expect(score.fan).toBe(200)
+    expect(score.patterns).toEqual([{ label: '天胡', multiplier: 200 }])
+    expect(score.settlement).toEqual({ H: 20000, dealerPays: 20000, nonDealerPays: 20000, total: 60000, flat: true })
   })
-  it('地胡：10 番，庄家那一笔也不翻倍（不计点炮者 ×2）', () => {
+  it('地胡：三家各付 200 元，庄家那一笔也不翻倍（不计点炮者 ×2）', () => {
     const score = scoreFan(pingHu, 0, JOKERS, {
       dealer: false, selfDraw: false, robbedKong: false, kongBloom: false, tianhu: false, dihu: true,
     })!
-    expect(score.fan).toBe(10)
-    expect(score.patterns).toEqual([{ label: '地胡', multiplier: 10 }])
-    expect(score.settlement).toEqual({ H: 1000, dealerPays: 1000, nonDealerPays: 1000, total: 3000, flat: true })
+    expect(score.fan).toBe(200)
+    expect(score.patterns).toEqual([{ label: '地胡', multiplier: 200 }])
+    expect(score.settlement).toEqual({ H: 20000, dealerPays: 20000, nonDealerPays: 20000, total: 60000, flat: true })
   })
   it('收付表四行', () => {
     expect(winPayments(1, { winnerIsDealer: false, selfDrawStyle: false })).toEqual({ H: 100, dealerPays: 200, nonDealerPays: 100, total: 500 })
@@ -251,25 +236,27 @@ describe('番数与收付', () => {
     expect(score.fan).toBe(1)
     expect(score.settlement).toEqual({ H: 100, dealerPays: 200, nonDealerPays: 100, total: 500 })
   })
-  it('庄家自摸七对子：×2(自摸)×2(庄) 且收 12H', () => {
+  it('庄家自摸七对子（4 番）：×2(自摸)×2(庄) 且收 12H', () => {
     const score = scoreFan(sevenPairs, 0, JOKERS, {
       dealer: true, selfDraw: true, robbedKong: false, kongBloom: false, tianhu: false, dihu: false,
     })!
-    expect(score.fan).toBe(8)
-    expect(score.settlement.total).toBe(2400)
+    expect(score.fan).toBe(16)
+    expect(score.settlement.total).toBe(4800)
   })
-  it('抢杠胡加计自摸：闲家平胡 → ×2(自摸)×2(抢杠)', () => {
+  it('抢杠胡加计自摸：闲家平胡 → ×2(自摸)×2(抢杠)，收付同步 ×4（闲付 4H、庄付 8H）', () => {
     const score = scoreFan(pingHu, 0, JOKERS, {
       dealer: false, selfDraw: false, robbedKong: true, kongBloom: false, tianhu: false, dihu: false,
     })!
     expect(score.fan).toBe(4)
+    expect(score.settlement).toEqual({ H: 200, dealerPays: 800, nonDealerPays: 400, total: 1600 })
     expect(score.patterns.map((item) => item.label)).toEqual(['平胡', '自摸', '抢杠胡'])
   })
-  it('杠上开花加计自摸', () => {
+  it('杠上开花加计自摸：收付同步 ×4', () => {
     const score = scoreFan(pingHu, 0, JOKERS, {
       dealer: false, selfDraw: false, robbedKong: false, kongBloom: true, tianhu: false, dihu: false,
     })!
     expect(score.fan).toBe(4)
+    expect(score.settlement).toEqual({ H: 200, dealerPays: 800, nonDealerPays: 400, total: 1600 })
     expect(score.patterns.map((item) => item.label)).toEqual(['平胡', '自摸', '杠上开花'])
   })
 })
@@ -313,20 +300,34 @@ describe('吉安博精', () => {
     expect(score.settlement.H).toBe(3200)
   })
 
-  it('博精与其它倍数叠加：庄家自摸七对 ×2×2，再博一正精 ×4 = 32', () => {
+  it('博精与其它倍数叠加：庄家自摸七对（4 番）×2×2，再博一正精 ×4 = 64', () => {
     const sevenPairs: TileType[] = ['m1', 'm1', 'm2', 'm2', 'm3', 'm3', 'p1', 'p1', 'p2', 'p2', 's7', 's7', 'east', 'east']
     const bo = computeBoJing(['m7'], jokers)
     const score = scoreFan(sevenPairs, 0, jokers, { ...flags, dealer: true, selfDraw: true }, [], [], bo)!
-    expect(score.fan).toBe(2 * 2 * 2 * 4)
+    expect(score.fan).toBe(4 * 2 * 2 * 4)
     expect(score.patterns.map((item) => item.label)).toEqual(['七对子', '自摸', '庄家', '博精 正精1·副精0'])
   })
 
-  it('天胡不叠加博精：固定 10 番平收', () => {
+  it('德国 +5 在庄家/自摸/德国倍数算完后固定加，再乘博精：庄家自摸平胡无精博 1 副精 = (1×2×2×2+5)×2 = 26', () => {
+    const bo = computeBoJing(['m8'], jokers) // 副精 1 张 → ×2
+    const score = scoreFan(pingHu, 0, jokers, { ...flags, dealer: true, selfDraw: true }, [], [], bo, true)!
+    expect(score.fan).toBe(26)
+    expect(score.patterns.map((item) => item.label)).toEqual([
+      '平胡', '自摸', '庄家', '德国', '德国 +5 底注（算完倍数后加）', '博精 正精0·副精1',
+    ])
+    // 庄家自摸：收付表基数 = 平胡 1 × 德国 2 × 博精 2 = 4（H=400），收付表按庄家自摸算 4H=1600；
+    // 德国 +5 底注再乘博精 2 = 每家 1000 原始分固定加 → 每家实付 2600 原始分（26 元），赢家实收 7800。
+    expect(score.settlement).toEqual({
+      H: 400, dealerPays: 0, nonDealerPays: 1600, total: 7800, bonusPerPayer: 1000,
+    })
+  })
+
+  it('天胡不叠加博精：固定每家 200 元平收', () => {
     const bo = computeBoJing(['m7', 'm7'], jokers)
     const score = scoreFan(pingHu, 0, jokers, { ...flags, tianhu: true }, [], [], bo)!
-    expect(score.fan).toBe(10)
+    expect(score.fan).toBe(200)
     expect(score.settlement.flat).toBe(true)
-    expect(score.patterns).toEqual([{ label: '天胡', multiplier: 10 }])
+    expect(score.patterns).toEqual([{ label: '天胡', multiplier: 200 }])
   })
 })
 
@@ -443,29 +444,29 @@ describe('听任意仅自摸', () => {
 })
 
 
-describe('推精牌型：大七对 ×2', () => {
+describe('推精牌型：大七对 4 番', () => {
   const flags = { dealer: false, selfDraw: false, robbedKong: false, kongBloom: false, tianhu: false, dihu: false }
   const jokers: TileType[] = ['p9', 's9']
 
-  it('四刻一将（门前清）判大七对 ×2，不再按平胡 1 番', () => {
+  it('四刻一将（门前清）判大七对 4 番，不再按平胡 1 番', () => {
     const hand: TileType[] = [
       'm1', 'm1', 'm1', 'p2', 'p2', 'p2', 's3', 's3', 's3', 'm4', 'm4', 'm4', 'east', 'east',
     ]
     // 基础判定默认不开大七对（吉水/广麻旧口径），推精口径开启。
     expect(evaluateBasePattern(hand, 0, jokers)).toEqual({ pattern: 'pinghu', fan: 1 })
-    expect(evaluateBasePattern(hand, 0, jokers, [], ['white'], tuijingPatternOptions())).toEqual({ pattern: 'bigSevenPairs', fan: 2 })
-    expect(JIANAN_RULESET.win.evaluatePattern?.(hand, 0, { jokers })).toEqual({ pattern: 'bigSevenPairs', fan: 2 })
+    expect(evaluateBasePattern(hand, 0, jokers, [], ['white'], tuijingPatternOptions())).toEqual({ pattern: 'bigSevenPairs', fan: 4 })
+    expect(JIANAN_RULESET.win.evaluatePattern?.(hand, 0, { jokers })).toEqual({ pattern: 'bigSevenPairs', fan: 4 })
     const score = scoreFan(hand, 0, jokers, flags)!
-    expect(score.fan).toBe(2)
-    expect(score.patterns).toEqual([{ label: '大七对', multiplier: 2 }])
-    expect(score.settlement.H).toBe(200)
+    expect(score.fan).toBe(4)
+    expect(score.patterns).toEqual([{ label: '大七对', multiplier: 4 }])
+    expect(score.settlement.H).toBe(400)
   })
 
   it('带副露也算大七对，但副露必须全是刻子/杠（吃出来的顺子不算）', () => {
     // 手里 2 刻 + 将（8 张），另有 2 副露。
     const hand: TileType[] = ['m1', 'm1', 'm1', 'p2', 'p2', 'p2', 'east', 'east']
     expect(JIANAN_RULESET.win.evaluatePattern?.(hand, 2, { jokers, exposedTripletMeldCount: 2 }))
-      .toEqual({ pattern: 'bigSevenPairs', fan: 2 })
+      .toEqual({ pattern: 'bigSevenPairs', fan: 4 })
     // 副露里有吃（刻子/杠副露数 1 < 副露数 2）→ 不判大七对，按平胡。
     expect(JIANAN_RULESET.win.evaluatePattern?.(hand, 2, { jokers, exposedTripletMeldCount: 1 }))
       .toEqual({ pattern: 'pinghu', fan: 1 })

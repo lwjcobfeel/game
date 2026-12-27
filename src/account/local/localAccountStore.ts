@@ -10,6 +10,8 @@ import {
   DEFAULT_BASE_AMOUNT,
   isBroke,
   normalizeBalance,
+  quoteHumanReentry,
+  resolveHumanReentry,
   startingBalance,
 } from '../../game/core/local/tableMoney'
 import {
@@ -43,6 +45,7 @@ import {
   type JiananHandSnapshot,
   type SavedHandSeed,
 } from '../../game/variants/jianan/jiananHandSnapshot'
+import { TABLE_RULES_VERSION } from '../../game/core/rules/rulesVersion'
 
 // 旧版纯本地账号（用于迁移）：cobfeel_local_accounts_v1 / cobfeel_local_session_v1
 const LEGACY_ACCOUNTS_KEY = 'cobfeel_local_accounts_v1'
@@ -67,21 +70,25 @@ export interface LocalAccountStats {
   netScore: number
   /** 本家破产次数 */
   bankruptcies: number
-  /** 通关次数（终局按总资产夺冠） */
+  /** 通关次数（终局按场均净收益夺冠） */
   clears: number
 }
 
-/** 赛区排名里的已淘汰对手：total 为出局当局结算后的总资产（可为负）；balance/banked 为新版明细。 */
+/** 赛区排名里的已淘汰对手：total 为出局当局结算后的总资产（可为负）；balance/banked/rounds 为新版明细。 */
 export interface SavedEliminatedRival {
   name: string
   total: number
   balance?: number
   banked?: number
+  /** 出局时本赛季出场局数（旧记录没有） */
+  rounds?: number
 }
 
 /** 没打完的一局：下次登录可以接着打（记录规则、底注、第几局、庄家、本庄、四家余额与战绩、在座 AI）。 */
 export interface SavedLocalMatch {
   rulesetId: string
+  /** 保存时的牌桌规则口径版本（缺省为旧版 v1）；与当前版本不一致时按新口径清档重开 */
+  rulesVersion?: number
   /** 底注（元 / 底分）：全场固定 1 元场，字段保留用于兼容旧存档，值恒为 1 */
   baseAmount: number
   round: number
@@ -91,6 +98,8 @@ export interface SavedLocalMatch {
   scores: number[]
   /** 四家累计存入（元）：[本家, AI1, AI2, AI3]；每次换人截断时超过起始资金的余额存入这里 */
   banked: number[]
+  /** 四家当前在座角色本赛季出场局数：[本家, AI1, AI2, AI3]；每结算一局 +1，换人后新对手归零（供赛区排名算场均净收益） */
+  roundsPlayed?: number[]
   /** 已被淘汰（被打光换下）对手出局当局结算后的总资产（元，可为负），供「赛区排名」展示 */
   eliminated?: SavedEliminatedRival[]
   /** 当前在座的三家 AI 名字 */
@@ -120,6 +129,8 @@ export interface LocalAccountProfile {
   lastLoginAt: number
   /** 云端版本号：每次服务端保存/变更 +1；本机用它作为下次保存的 baseRev */
   rev?: number
+  /** 云端整体重置次数标记：云端大于本机时，说明本机草稿是重置前的旧进度，直接让位给云端不再弹冲突框 */
+  resetEpoch?: number
 }
 
 interface StoredLocalAccount extends LocalAccountProfile {
@@ -149,7 +160,7 @@ export interface LocalRoundOutcome {
   balance: number
   /** 本局是否把本家打到破产（余额 <1 元） */
   bankrupt?: boolean
-  /** 本局触发通关的次数（终局按总资产夺冠才 +1） */
+  /** 本局触发通关的次数（终局按场均净收益夺冠才 +1） */
   clears?: number
   /** 本局被击败（余额打光换下 / 决赛排名低于本家）的对手姓名，用于解锁角色 */
   defeatedRivalNames?: string[]
@@ -179,6 +190,19 @@ export interface BankruptcyResult {
   demoted?: boolean
   notice?: string
   newAchievements?: string[]
+}
+
+export interface ReenterAfterBankruptcyResult {
+  ok: boolean
+  error?: string
+  /** 重新入场前的总资产（结算后余额 + 存入，元；可为负） */
+  total?: number
+  /** 重新入场后的桌上余额（元） */
+  balance?: number
+  /** 重新入场后的剩余存入（元） */
+  banked?: number
+  /** 全桌按换人规则对齐后的三家对手（余额 / 存入 / 出场局数） */
+  seats?: Array<{ name: string; balance: number; banked: number; rounds: number }>
 }
 
 export interface StoreBuyCharacterResult extends BuyCharacterResult {
@@ -239,6 +263,15 @@ export interface LocalAccountStore {
   lastError: ComputedRef<string>
   /** 兼容旧字段：有未保存改动时为 1，否则 0 */
   pendingSyncCount: ComputedRef<number>
+  /** 一次性提示文案（云端重置已自动载入、旧账号迁移冲突、登录失效等），由页面监听展示后 consumeNotice 取走 */
+  notice: ComputedRef<string>
+  /**
+   * 当前档案是否已与云端确认一致：登录/注册/成功拉取/保存成功/冲突选云端/云端重置自动载入后为 true；
+   * 启动读到的本地缓存（尚未同步）、离线、冲突待处理、本地有未保存改动时为 false。
+   * 页面只在为 true 时按规则版本清旧档——启动瞬间本机缓存可能还留着旧版本号（或过期草稿），
+   * 直接用它会拿旧缓存把云端已有的新存档清掉。
+   */
+  cloudSynced: ComputedRef<boolean>
   /** 启动时的后台恢复/迁移任务（测试可 await） */
   ready: Promise<void>
   /** 取走一次性提示文案（旧账号迁移冲突、登录失效等），读完即清空。 */
@@ -252,8 +285,13 @@ export interface LocalAccountStore {
   applyRoundOutcome(outcome: LocalRoundOutcome): RoundOutcomeEffects
   /** 决赛结束：按名次晋级/留级/降级/卫冕，进入新赛季并重建对手池。 */
   finishRegionSeason(input: { standings: StandingLike[]; humanRank: number }): SeasonFinishResult
-  /** 中途破产：市级强制重开，其余降一级；余额恢复起始资金（1500 元）并清空存档。 */
+  /** 中途破产：市级强制重开，其余降一级；余额恢复起始资金（1000 元）并清空存档。 */
   handleBankruptcy(): BankruptcyResult
+  /**
+   * 本家破产后花起始资金重新入场：要求存档仍在且总资产（结算后余额 + 存入，负余额照扣）≥ 起始资金；
+   * 入场后余额 = 起始资金、剩余存入 = 总资产 − 起始资金，三家对手按换人规则对齐同一存档里。
+   */
+  reenterAfterBankruptcy(): ReenterAfterBankruptcyResult
   /** 用多余的钱购买图鉴角色（已到达赛区里尚未解锁的角色）。 */
   buyCharacter(characterId: string): StoreBuyCharacterResult
   /** 切回已到达（打通过）的赛区重打：该赛区新开一季、余额恢复起始资金并清空存档；解锁/图鉴/成就保留。 */
@@ -262,7 +300,7 @@ export interface LocalAccountStore {
   setLeaderboardOptOut(optOut: boolean): LocalAuthResult
   saveMatchProgress(snapshot: Omit<SavedLocalMatch, 'updatedAt'>, options?: { deferPush?: boolean }): void
   clearSavedMatch(): void
-  /** 重置本轮进度：作废未打完存档，余额恢复起始资金（1500 元），累计输赢清零；账号/角色/通关次数保留。 */
+  /** 重置本轮进度：作废未打完存档，余额恢复起始资金（1000 元），累计输赢清零；账号/角色/通关次数保留。 */
   resetRoundProgress(): LocalAuthResult
   /** 破产后重新开始：余额恢复初始余额、累计输赢清零、作废未打完存档；局数/胡数/破产/通关保留。 */
   restartAfterBankruptcy(): LocalAuthResult
@@ -351,12 +389,18 @@ function clampSignedMoney(value: unknown): number | null {
   return Math.min(1e9, Math.max(-1e9, Math.round(number)))
 }
 
+function clampRounds(value: unknown): number | null {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return null
+  return Math.min(1_000_000, Math.max(0, Math.floor(number)))
+}
+
 function normalizeEliminatedRivals(raw: unknown): SavedEliminatedRival[] {
   if (!Array.isArray(raw)) return []
   const list: SavedEliminatedRival[] = []
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue
-    const record = item as { name?: unknown; total?: unknown; balance?: unknown; banked?: unknown }
+    const record = item as { name?: unknown; total?: unknown; balance?: unknown; banked?: unknown; rounds?: unknown }
     const name = typeof record.name === 'string' ? record.name.trim() : ''
     const value = Number(record.total)
     if (!name || !Number.isFinite(value)) continue
@@ -371,6 +415,8 @@ function normalizeEliminatedRivals(raw: unknown): SavedEliminatedRival[] {
       entry.banked = banked
       entry.total = clampSignedMoney(balance + banked) ?? entry.total
     }
+    const rounds = clampRounds(record.rounds)
+    if (rounds !== null) entry.rounds = rounds
     list.push(entry)
     if (list.length >= 12) break
   }
@@ -393,14 +439,24 @@ function normalizeSavedMatch(saved: Partial<SavedLocalMatch> | null | undefined)
   const rivalNames = normalizeStringList(saved.rivalNames)
   const usedRivalNames = normalizeStringList(saved.usedRivalNames)
   const eliminated = normalizeEliminatedRivals(saved.eliminated)
+  // 旧存档缺少出场局数：用已打到第几局（round - 1）近似估算，保证场均排名不除以 0、四家同分母。
+  const rawRoundsPlayed = Array.isArray(saved.roundsPlayed) ? saved.roundsPlayed : null
+  const fallbackRounds = Number.isFinite(round) ? Math.max(0, Math.floor(round) - 1) : 0
+  const roundsPlayed = [0, 1, 2, 3].map((index) => {
+    if (!rawRoundsPlayed) return fallbackRounds
+    return clampRounds(rawRoundsPlayed[index]) ?? fallbackRounds
+  })
   const handSeed = normalizeHandSeed(saved.handSeed)
   const handSnapshot = normalizeHandSnapshot(saved.handSnapshot)
   if (rulesetId !== 'jianan-legacy') return null
   if (!Number.isFinite(round) || round < 1 || !Number.isFinite(dealer) || !Number.isFinite(honba)) return null
   if (scores.length !== 4 || scores.some((score) => !Number.isFinite(score))) return null
   if (rivalNames.length !== 3) return null
+  const rawRulesVersion = Number(saved.rulesVersion)
+  const rulesVersion = Number.isFinite(rawRulesVersion) ? Math.max(0, Math.floor(rawRulesVersion)) : 0
   return {
     rulesetId,
+    rulesVersion,
     // 全场固定 1 元场：旧存档里的底注字段统一归一为 1。
     baseAmount: DEFAULT_BASE_AMOUNT,
     round: Math.floor(round),
@@ -408,6 +464,7 @@ function normalizeSavedMatch(saved: Partial<SavedLocalMatch> | null | undefined)
     honba: Math.max(0, Math.floor(honba)),
     scores,
     banked,
+    roundsPlayed,
     rivalNames,
     usedRivalNames: [...new Set([...usedRivalNames, ...rivalNames])],
     eliminated,
@@ -426,6 +483,7 @@ function cloneSavedMatch(saved: SavedLocalMatch): SavedLocalMatch {
     ...rest,
     scores: [...saved.scores],
     banked: [...saved.banked],
+    roundsPlayed: Array.isArray(saved.roundsPlayed) ? [...saved.roundsPlayed] : [],
     rivalNames: [...saved.rivalNames],
     usedRivalNames: [...saved.usedRivalNames],
     eliminated: (saved.eliminated ?? []).map((item) => ({ ...item })),
@@ -468,6 +526,7 @@ function normalizeProfileWithOptions(raw: Partial<LocalAccountProfile> | null | 
     stats,
   )
   const revNumber = Number(raw.rev)
+  const resetEpochNumber = Number(raw.resetEpoch)
   return {
     username,
     characterId,
@@ -479,6 +538,7 @@ function normalizeProfileWithOptions(raw: Partial<LocalAccountProfile> | null | 
     createdAt: Number.isFinite(raw.createdAt) ? Number(raw.createdAt) : Date.now(),
     lastLoginAt: Number.isFinite(raw.lastLoginAt) ? Number(raw.lastLoginAt) : Date.now(),
     ...(Number.isInteger(revNumber) && revNumber > 0 ? { rev: revNumber } : {}),
+    ...(Number.isInteger(resetEpochNumber) && resetEpochNumber > 0 ? { resetEpoch: resetEpochNumber } : {}),
   }
 }
 
@@ -562,6 +622,7 @@ export function createLocalAccountStore(
   const lastSavedAt = ref<number | null>(null)
   const lastError = ref('')
   const notice = ref('')
+  const cloudSynced = ref(false)
   let baseRev = 0
   let changeSeq = 0
   let savingPromise: Promise<void> | null = null
@@ -679,6 +740,7 @@ export function createLocalAccountStore(
     if (!profile.value) return
     changeSeq += 1
     dirty.value = true
+    cloudSynced.value = false
     lastError.value = ''
     persistState()
     if (token.value && !conflict.value) {
@@ -692,6 +754,7 @@ export function createLocalAccountStore(
     if (!profile.value) return
     changeSeq += 1
     dirty.value = true
+    cloudSynced.value = false
     lastError.value = ''
     persistState()
     if (!token.value || conflict.value || savingPromise || deferredPushTimer) return
@@ -721,6 +784,7 @@ export function createLocalAccountStore(
   function expireSession() {
     token.value = null
     profile.value = null
+    cloudSynced.value = false
     dirty.value = false
     conflict.value = null
     baseRev = 0
@@ -763,6 +827,7 @@ export function createLocalAccountStore(
             // 保存期间本机没有新改动：以服务端规范后的档案为准
             profile.value = next
             dirty.value = false
+            cloudSynced.value = true
             lastSavedAt.value = Date.now()
             syncStatus.value = 'idle'
             persistState()
@@ -779,6 +844,24 @@ export function createLocalAccountStore(
         if (res.code === 'conflict') {
           const cloud = normalizeProfile(res.profile, random)
           if (cloud) {
+            const cloudEpoch = Number.isInteger(cloud.resetEpoch) ? Number(cloud.resetEpoch) : 0
+            const localEpoch = Number.isInteger(profile.value?.resetEpoch) ? Number(profile.value.resetEpoch) : 0
+            if (cloudEpoch > localEpoch) {
+              // 云端被整体重置过（运维重置账号 / 换新赛季清档）：本机这份重置前的旧草稿已作废，
+              // 直接载入云端干净进度，不弹冲突框——否则玩家习惯性点「保留本机」会把重置覆盖回去。
+              profile.value = cloud
+              baseRev = cloud.rev ?? (Number(res.profile?.rev) || baseRev + 1)
+              dirty.value = false
+              conflict.value = null
+              syncStatus.value = 'idle'
+              lastError.value = ''
+              lastSavedAt.value = Date.now()
+              cloudSynced.value = true
+              notice.value = '云端进度已重置为新赛季，本机旧进度已作废，已载入云端最新进度'
+              persistState()
+              return
+            }
+            cloudSynced.value = false
             conflict.value = { cloud, cloudRev: cloud.rev ?? (Number(res.profile?.rev) || baseRev + 1) }
             syncStatus.value = 'conflict'
             persistState()
@@ -841,6 +924,7 @@ export function createLocalAccountStore(
       }
       profile.value = next
       baseRev = next.rev ?? baseRev
+      cloudSynced.value = true
       syncStatus.value = 'idle'
       persistState()
       return true
@@ -914,6 +998,7 @@ export function createLocalAccountStore(
     conflict.value = null
     lastError.value = ''
     syncStatus.value = 'idle'
+    cloudSynced.value = true
     notice.value = ''
     removeKey(LEGACY_SESSION_KEY)
     removeKey(SESSION_KEY)
@@ -1044,6 +1129,7 @@ export function createLocalAccountStore(
     removeKey(PENDING_KEY)
     removeKey(LEGACY_SESSION_KEY)
     profile.value = null
+    cloudSynced.value = false
     syncStatus.value = 'idle'
     notice.value = ''
     return { ok: true }
@@ -1057,8 +1143,12 @@ export function createLocalAccountStore(
       return { ok: false, error: '这个角色还没解锁：先在赛区里击败它，或用多余的钱解锁图鉴' }
     }
     // 开局后有未打完的存档：不能中途换角色，直到本赛季结束（晋级/留级/降级/破产重开）后才解锁。
+    // 破产但总资产够重新入场时仍算对局进行中（待选择是否续玩本赛季），同样不能换角色。
     const changing = Boolean(currentProfile.characterId) && currentProfile.characterId !== characterId
-    if (changing && currentProfile.savedMatch && !isBroke(currentProfile.balance)) {
+    const pendingReentry = currentProfile.savedMatch
+      ? quoteHumanReentry(currentProfile.balance, currentProfile.savedMatch.banked?.[0] ?? 0, startingBalance()).canReenter
+      : false
+    if (changing && currentProfile.savedMatch && (!isBroke(currentProfile.balance) || pendingReentry)) {
       return { ok: false, error: '对局进行中，赛季结束后才能更换角色' }
     }
     updateProfile((current) => ({
@@ -1135,7 +1225,7 @@ export function createLocalAccountStore(
     const withAchievements = collectNewAchievements(unlockedResult.progression, currentProfile.stats)
     const progression = withAchievements.progression
     const nextClears = currentProfile.stats.clears + (season.champion ? 1 : 0)
-    // 新赛季重新出发：按起始资金（1500 元）发放、清空本轮存档（角色解锁/图鉴/成就保留）
+    // 新赛季重新出发：按起始资金（1000 元）发放、清空本轮存档（角色解锁/图鉴/成就保留）
     updateProfile((current) => ({
       ...current,
       balance: startingBalance(),
@@ -1175,6 +1265,55 @@ export function createLocalAccountStore(
       demoted: result.demoted,
       notice: result.notice,
       newAchievements: withAchievements.newAchievements,
+    }
+  }
+
+  function reenterAfterBankruptcy(): ReenterAfterBankruptcyResult {
+    const current = profile.value
+    if (!current) return { ok: false, error: '请先登录' }
+    if (!isBroke(current.balance)) return { ok: false, error: '余额还够，不用重新入场' }
+    const saved = current.savedMatch
+    if (!saved) return { ok: false, error: '没有待重新入场的对局' }
+    const cap = startingBalance()
+    const outcome = resolveHumanReentry({
+      humanBalance: current.balance,
+      humanBanked: saved.banked?.[0] ?? 0,
+      seats: [1, 2, 3].map((index) => ({
+        name: saved.rivalNames[index - 1] ?? '',
+        balance: Math.round(Number(saved.scores[index]) || 0),
+        banked: Math.max(0, Math.round(Number(saved.banked?.[index]) || 0)),
+        rounds: Math.max(0, Math.floor(Number(saved.roundsPlayed?.[index]) || 0)),
+      })),
+      aiBalance: cap,
+    })
+    if (!outcome.reentered) {
+      return { ok: false, error: `总资产不足 ${cap} 元，无法重新入场` }
+    }
+    const seats = outcome.seats.map((seat) => ({
+      name: seat.name,
+      balance: Math.round(Number(seat.balance) || 0),
+      banked: Math.max(0, Math.round(Number(seat.banked) || 0)),
+      rounds: Math.max(0, Math.floor(Number(seat.rounds) || 0)),
+    }))
+    updateProfile((latest) => ({
+      ...latest,
+      balance: outcome.humanBalance,
+      savedMatch: latest.savedMatch
+        ? {
+          ...latest.savedMatch,
+          scores: [outcome.humanBalance, ...seats.map((seat) => seat.balance)],
+          banked: [outcome.humanBanked, ...seats.map((seat) => seat.banked)],
+          updatedAt: Date.now(),
+        }
+        : null,
+    }))
+    markDirty()
+    return {
+      ok: true,
+      total: outcome.total,
+      balance: outcome.humanBalance,
+      banked: outcome.humanBanked,
+      seats,
     }
   }
 
@@ -1259,15 +1398,23 @@ export function createLocalAccountStore(
       const value = Number(rawBanked[index])
       return Number.isFinite(value) ? Math.min(1e9, Math.max(0, Math.round(value))) : 0
     })
+    const rawRoundsPlayed = Array.isArray(snapshot.roundsPlayed) ? snapshot.roundsPlayed : null
+    const fallbackRounds = Math.max(0, Math.floor(Number(snapshot.round) || 1) - 1)
+    const roundsPlayed = [0, 1, 2, 3].map((index) => {
+      if (!rawRoundsPlayed) return fallbackRounds
+      return clampRounds(rawRoundsPlayed[index]) ?? fallbackRounds
+    })
     const eliminated = normalizeEliminatedRivals(snapshot.eliminated)
     const { handSeed: rawHandSeed, handSnapshot: rawHandSnapshot, ...rest } = snapshot
     const handSeed = normalizeHandSeed(rawHandSeed)
     const handSnapshot = normalizeHandSnapshot(rawHandSnapshot)
     const saved: SavedLocalMatch = {
       ...rest,
+      rulesVersion: TABLE_RULES_VERSION,
       baseAmount: DEFAULT_BASE_AMOUNT,
       scores: snapshot.scores.map((score) => Math.round(Number(score) || 0)),
       banked,
+      roundsPlayed,
       rivalNames: snapshot.rivalNames.slice(0, 3).map((name) => String(name)),
       usedRivalNames: [...new Set(snapshot.usedRivalNames.map((name) => String(name)))],
       eliminated,
@@ -1303,7 +1450,7 @@ export function createLocalAccountStore(
     const currentProfile = profile.value
     if (!currentProfile) return { ok: false, error: '请先登录' }
     if (!isBroke(currentProfile.balance)) return { ok: false, error: '余额还够，不用重新开始' }
-    // 恢复到起始资金（1500 元，与对手同额）。
+    // 恢复到起始资金（1000 元，与对手同额）。
     updateProfile((current) => ({
       ...current,
       balance: startingBalance(),
@@ -1349,6 +1496,7 @@ export function createLocalAccountStore(
         syncStatus.value = 'idle'
         lastError.value = ''
         lastSavedAt.value = Date.now()
+        cloudSynced.value = true
         notice.value = '已载入云端进度'
         persistState()
       }
@@ -1359,6 +1507,7 @@ export function createLocalAccountStore(
     conflict.value = null
     syncStatus.value = 'idle'
     lastError.value = ''
+    cloudSynced.value = false
     dirty.value = true
     changeSeq += 1
     persistState()
@@ -1393,6 +1542,8 @@ export function createLocalAccountStore(
     lastSavedAt: computed(() => lastSavedAt.value),
     lastError: computed(() => lastError.value),
     pendingSyncCount: computed(() => (dirty.value ? 1 : 0)),
+    notice: computed(() => notice.value),
+    cloudSynced: computed(() => cloudSynced.value),
     ready,
     consumeNotice,
     register,
@@ -1402,6 +1553,7 @@ export function createLocalAccountStore(
     applyRoundOutcome,
     finishRegionSeason,
     handleBankruptcy,
+    reenterAfterBankruptcy,
     buyCharacter,
     switchRegion,
     setLeaderboardOptOut,

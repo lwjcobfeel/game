@@ -16,7 +16,7 @@ export interface RuleEvaluationContext {
   ordinaryJokers?: readonly TileType[]
   /** 吉安博精：胡牌者打出的精牌倍率（仅 jianan-legacy 使用；其它规则集忽略）。 */
   boJing?: BoJingInfo
-  /** 吉安推精：德国（手牌无精，或精全部还原没当万能牌用），胡分 ×2，另每家固定加 5 个底注。 */
+  /** 吉安推精：德国（手牌无精，或精全部还原没当万能牌用）：胡分 ×2，牌型倍数算完后固定 +5 个底注，最后整体乘博精倍数。 */
   tuijingDeutsch?: boolean
   /** 副露中刻子/杠的数量（碰、明杠、暗杠；不含吃）；推精判断带副露的大七对用。 */
   exposedTripletMeldCount?: number
@@ -36,8 +36,8 @@ export interface WinSettlement {
   /** 平收番型（天胡/地胡）：三家等额，不做庄/闲分档，也不翻倍点炮者那一笔。 */
   flat?: boolean
   /**
-   * 每家固定加计（原始分，如推精德国 5 底注 = 500 分）：三家各付一份，
-   * 不参与庄/闲分档、不随点炮者翻倍；1 元底注时 500 分 = 每家多付 5 元。
+   * 每家固定加计（原始分）：三家各付一份，不参与庄/闲分档、不随点炮者翻倍。
+   * 推精德国的 +5 底注（含博精倍数）经此固定加到每家；不参与庄/闲分档，也不随点炮者翻倍。
    */
   bonusPerPayer?: number
 }

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  CLIENT_OUTDATED_RESPONSE, CLIENT_SCHEMA_VERSION, hashPassword, hashLegacySha256, isClientSchemaSupported,
+  CLIENT_OUTDATED_RESPONSE, CLIENT_SCHEMA_VERSION, TABLE_RULES_VERSION, hashPassword, hashLegacySha256, isClientSchemaSupported,
   passwordNeedsUpgrade, verifyPasswordHash, createAccountService,
   createMemoryAccountStore, createRateLimiter, publicProfile, resolveClientIp, __test__,
 } from './accountCore.mjs'
@@ -48,7 +48,48 @@ test('saveMatch keeps sanitized eliminated rival totals for season standings', a
   assert.deepEqual(old.body.profile.savedMatch.eliminated, [])
 })
 
-test('register creates a 1500 元 (1 元场起始资金) / 1 元底注 account with zeroed stats and hashed password', async () => {
+test('roundsPlayed and eliminated rounds are normalized and persisted; legacy snapshots fall back to round - 1', async () => {
+  const { service } = await makeService()
+  await service.register({ username: '场均测试', password: 'abcd1234' })
+  const saved = service.saveMatch('场均测试', savedMatch({
+    round: 7,
+    roundsPlayed: [7, 5, 0, 2.9],
+    eliminated: [
+      { name: '永丰霉鱼', total: -40, balance: -60, banked: 20, rounds: 12 },
+      { name: '青原土鸡', total: -5, rounds: -3 },
+    ],
+  }))
+  assert.equal(saved.status, 200)
+  assert.deepEqual(saved.body.profile.savedMatch.roundsPlayed, [7, 5, 0, 2])
+  assert.deepEqual(saved.body.profile.savedMatch.eliminated, [
+    { name: '永丰霉鱼', total: -40, balance: -60, banked: 20, rounds: 12 },
+    { name: '青原土鸡', total: -5, rounds: 0 },
+  ])
+
+  const legacy = service.saveMatch('场均测试', savedMatch({ round: 6 }))
+  assert.deepEqual(legacy.body.profile.savedMatch.roundsPlayed, [5, 5, 5, 5])
+
+  const dirty = service.saveMatch('场均测试', savedMatch({ round: 5, roundsPlayed: [4, 'bad', -3, 2.9] }))
+  assert.deepEqual(dirty.body.profile.savedMatch.roundsPlayed, [4, 4, 0, 2])
+})
+
+test('savedMatch preserves rulesVersion and stamps current version when a save omits it', async () => {
+  const { service } = await makeService()
+  await service.register({ username: '规则版本', password: 'abcd1234' })
+  const current = service.saveMatch('规则版本', savedMatch({ rulesVersion: TABLE_RULES_VERSION }))
+  assert.equal(current.status, 200)
+  assert.equal(current.body.profile.savedMatch.rulesVersion, TABLE_RULES_VERSION)
+  // 当前协议下未带版本号的保存（如 12-26 回退窗口的旧页面）：按当前口径落档，避免升级后被误判旧档清掉
+  const omitted = service.saveMatch('规则版本', savedMatch())
+  assert.equal(omitted.body.profile.savedMatch.rulesVersion, TABLE_RULES_VERSION)
+  // 明确写 0（旧版 v1）或非法值仍保留为 0，客户端据此提示按新口径重开
+  const legacy = service.saveMatch('规则版本', savedMatch({ rulesVersion: 0 }))
+  assert.equal(legacy.body.profile.savedMatch.rulesVersion, 0)
+  const dirty = service.saveMatch('规则版本', savedMatch({ rulesVersion: 'bad' }))
+  assert.equal(dirty.body.profile.savedMatch.rulesVersion, 0)
+})
+
+test('register creates a 1000 元 (1 元场起始资金) / 1 元底注 account with zeroed stats and hashed password', async () => {
   const { service, store } = await makeService()
   const result = await service.register({ username: ' 雀友一号 ', password: 'abcd1234' })
   assert.equal(result.status, 200)
@@ -56,7 +97,7 @@ test('register creates a 1500 元 (1 元场起始资金) / 1 元底注 account w
   assert.deepEqual(result.body.profile, {
     username: '雀友一号',
     characterId: '',
-    balance: 1500,
+    balance: 1000,
     baseAmount: 1,
     stats: { rounds: 0, wins: 0, netScore: 0, bankruptcies: 0, clears: 0 },
     savedMatch: null,
@@ -78,6 +119,7 @@ test('register creates a 1500 元 (1 元场起始资金) / 1 元底注 account w
     lastLoginAt: result.body.profile.lastLoginAt,
     updatedAt: result.body.profile.updatedAt,
     rev: 1,
+    resetEpoch: 0,
   })
   const stored = store.getAccount('雀友一号')
   assert.match(stored.passwordHash, /^pbkdf2-sha256\$210000\$[0-9a-f]{32}\$[0-9a-f]{64}$/)
@@ -128,7 +170,7 @@ test('importAccount migrates legacy v1 accounts and rejects duplicates / garbage
   const imported = await service.importAccount(v1)
   assert.equal(imported.status, 200)
   assert.deepEqual(imported.body.profile.stats, { rounds: 9, wins: 4, netScore: 0, bankruptcies: 0, clears: 0 })
-  assert.equal(imported.body.profile.balance, 1500)
+  assert.equal(imported.body.profile.balance, 1000)
   assert.equal(imported.body.profile.baseAmount, 1)
   assert.equal(imported.body.profile.savedMatch, null)
   // 迁移后可以直接用原密码登录
@@ -198,10 +240,10 @@ test('setCharacter is locked while a saved match is in progress and unlocks afte
   assert.equal(service.setCharacter('雀友一号', 'jishui').status, 200)
 })
 
-test('starting balance fixed at 1500 in the 1 元 room: register 1500, bankruptcy restart restores 1500', async () => {
+test('starting balance fixed at 1000 in the 1 元 room: register 1000, bankruptcy restart restores 1000', async () => {
   const { service, store } = await makeService()
   await service.register({ username: '雀友二号', password: '1234' })
-  assert.equal(store.getAccount('雀友二号').balance, 1500)
+  assert.equal(store.getAccount('雀友二号').balance, 1000)
   assert.equal(store.getAccount('雀友二号').baseAmount, 1)
 
   // 打了一局余额变小：保留余额，不因固定起始资金被改回
@@ -209,11 +251,11 @@ test('starting balance fixed at 1500 in the 1 元 room: register 1500, bankruptc
   service.applyRoundOutcome('雀友二号', { draw: true, winnerIndex: null, humanDelta: 0, balance: 37, clears: 1 })
   assert.equal(store.getAccount('雀友二号').balance, 37)
 
-  // 破产后重新开始：恢复到起始资金 1500 元（全场固定 1 元场，不再按底注重算）
+  // 破产后重新开始：恢复到起始资金 1000 元（全场固定 1 元场，不再按底注重算）
   service.applyRoundOutcome('雀友二号', { draw: false, winnerIndex: 1, humanDelta: -37, balance: 0, bankrupt: true })
   const restarted = service.restart('雀友二号')
   assert.equal(restarted.status, 200)
-  assert.equal(restarted.body.profile.balance, 1500)
+  assert.equal(restarted.body.profile.balance, 1000)
 })
 
 test('applyRoundOutcome records rounds, wins, net score, bankruptcies and clears', async () => {
@@ -263,7 +305,7 @@ test('saveMatch validates/normalizes snapshots and clears; restart only works af
 
   const restarted = service.restart('雀友一号')
   assert.equal(restarted.status, 200)
-  assert.equal(restarted.body.profile.balance, 1500)
+  assert.equal(restarted.body.profile.balance, 1000)
   // 破产保留闯关进度：存档不再被清空
   assert.notEqual(restarted.body.profile.savedMatch, null)
   assert.deepEqual(restarted.body.profile.stats, { rounds: 2, wins: 0, netScore: 0, bankruptcies: 2, clears: 1 })
@@ -344,6 +386,29 @@ test('saveProfile writes a full snapshot with baseRev check and reports conflict
   })
   assert.equal(midGame.status, 409)
   assert.equal(midGame.body.code, 'locked')
+})
+
+test('publicProfile exposes resetEpoch and saves never clear it', async () => {
+  const { service, store } = await makeService()
+  const reg = await service.register({ username: '重置号', password: '1234' })
+  assert.equal(reg.body.profile.resetEpoch, 0)
+  // 模拟运维重置账号：resetEpoch+1、rev 前进
+  const reset = { ...store.getAccount('重置号'), resetEpoch: 2, rev: 5 }
+  store.putAccount(reset)
+  const stale = service.saveProfile('重置号', 1, {
+    balance: 1000, characterId: '', baseAmount: 1,
+    stats: { rounds: 0, wins: 0, netScore: 0, bankruptcies: 0, clears: 0 }, savedMatch: null,
+  })
+  assert.equal(stale.status, 409)
+  assert.equal(stale.body.profile.resetEpoch, 2)
+  const saved = service.saveProfile('重置号', 5, {
+    balance: 940, characterId: '', baseAmount: 1,
+    stats: { rounds: 1, wins: 0, netScore: -60, bankruptcies: 0, clears: 0 }, savedMatch: null,
+  })
+  assert.equal(saved.status, 200)
+  assert.equal(saved.body.profile.resetEpoch, 2)
+  assert.equal(store.getAccount('重置号').resetEpoch, 2)
+  assert.equal(store.getAccount('重置号').balance, 940)
 })
 
 test('rate limiter blocks after max calls in the window and resets after the window', () => {
@@ -582,7 +647,7 @@ test('saving a replayed lower region keeps region below highestRegion and rebuil
 })
 
 test('client schema gate: only current (or newer) protocol versions may write', () => {
-  assert.equal(CLIENT_SCHEMA_VERSION, 5)
+  assert.equal(CLIENT_SCHEMA_VERSION, 6)
   assert.equal(isClientSchemaSupported({ clientSchema: CLIENT_SCHEMA_VERSION }), true)
   assert.equal(isClientSchemaSupported({ clientSchema: CLIENT_SCHEMA_VERSION + 1 }), true)
   assert.equal(isClientSchemaSupported({ clientSchema: 2 }), false)
@@ -679,4 +744,24 @@ test('eliminated detail is kept; legacy snapshots cannot downgrade or drop verif
     __test__.mergeEliminatedRivals(legacyIncoming, { ...legacyIncoming, round: 1, usedRivalNames: ['青原土鸡', '吉水腐竹', '永丰霉鱼'], eliminated: [] }),
     [],
   )
+
+  // 已有明细缺少出场局数时，允许新快照补上 rounds；旧快照没有 rounds 时保留已有明细。
+  const priorWithRounds = {
+    ...legacyIncoming,
+    eliminated: [
+      { name: '永丰霉鱼', total: -17, balance: -17, banked: 0, rounds: 9 },
+      { name: '吉水腐竹', total: -4, balance: -4, banked: 0 },
+    ],
+  }
+  const mergedWithRounds = __test__.mergeEliminatedRivals(priorWithRounds, {
+    ...priorWithRounds,
+    eliminated: [
+      { name: '永丰霉鱼', total: 0 },
+      { name: '吉水腐竹', total: 0, rounds: 6 },
+    ],
+  })
+  assert.deepEqual(mergedWithRounds, [
+    { name: '永丰霉鱼', total: -17, balance: -17, banked: 0, rounds: 9 },
+    { name: '吉水腐竹', total: -4, balance: -4, banked: 0, rounds: 6 },
+  ])
 })

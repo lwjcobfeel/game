@@ -8,6 +8,7 @@ import {
   type LocalAccountStore, type SavedLocalMatch,
 } from './localAccountStore'
 import { defaultProgression, type RegionProgression } from '../../game/core/local/regionProgression'
+import { TABLE_RULES_VERSION, isSavedMatchRulesOutdated } from '../../game/core/rules/rulesVersion'
 
 function memoryStorage(): LocalStorageLike & { dump(): Record<string, string> } {
   const data = new Map<string, string>()
@@ -109,7 +110,7 @@ function createFakeCloudApi() {
       const salt = 'salt-' + username
       const account: FakeAccount = {
         username, salt, passwordHash: await legacyPasswordHash(password, salt), characterId: '',
-        balance: 1500, baseAmount: 1,
+        balance: 1000, baseAmount: 1,
         stats: { rounds: 0, wins: 0, netScore: 0, bankruptcies: 0, clears: 0 },
         savedMatch: null, createdAt: 1, lastLoginAt: 1, rev: 1,
       }
@@ -147,7 +148,7 @@ function createFakeCloudApi() {
         salt: candidate.salt,
         passwordHash: candidate.passwordHash,
         characterId: candidate.characterId ?? '',
-        balance: legacy ? 1500 : candidate.balance ?? 1500,
+        balance: legacy ? 1000 : candidate.balance ?? 1000,
         baseAmount: 1,
         stats,
         savedMatch: legacy ? null : structuredClone(candidate.savedMatch ?? null),
@@ -221,7 +222,7 @@ function makeStore(storage: LocalStorageLike, fake: ReturnType<typeof createFake
 }
 
 describe('localAccountStore（云端账号）', () => {
-  it('registers an account with 1500 元 (1 元场起始资金) / 1 元底注 / zero stats on the cloud; never stores raw password', async () => {
+  it('registers an account with 1000 元 (1 元场起始资金) / 1 元底注 / zero stats on the cloud; never stores raw password', async () => {
     const storage = memoryStorage()
     const fake = createFakeCloudApi()
     const store = makeStore(storage, fake)
@@ -230,13 +231,13 @@ describe('localAccountStore（云端账号）', () => {
     expect(store.current.value).toMatchObject({
       username: '雀友一号',
       characterId: '',
-      balance: 1500,
+      balance: 1000,
       baseAmount: 1,
       stats: { rounds: 0, wins: 0, netScore: 0, bankruptcies: 0, clears: 0 },
       savedMatch: null,
     })
     // 账号已在云端，且本机只缓存档案 / 令牌 / 待同步队列，不存明文密码、也不存旧本地账号表
-    expect(fake.peek('雀友一号')).toMatchObject({ balance: 1500, baseAmount: 1 })
+    expect(fake.peek('雀友一号')).toMatchObject({ balance: 1000, baseAmount: 1 })
     const raw = JSON.stringify(storage.dump())
     expect(raw).not.toContain('abcd1234')
     expect(raw).not.toContain('cobfeel_local_accounts_v1')
@@ -368,7 +369,7 @@ describe('localAccountStore（云端账号）', () => {
 
     await store.logout()
     expect(await store.login('爸爸', '1234')).toEqual({ ok: true })
-    expect(store.current.value).toMatchObject({ username: '爸爸', characterId: '', balance: 1500, baseAmount: 1 })
+    expect(store.current.value).toMatchObject({ username: '爸爸', characterId: '', balance: 1000, baseAmount: 1 })
     expect(store.current.value?.stats).toEqual({ rounds: 0, wins: 0, netScore: 0, bankruptcies: 0, clears: 0 })
     expect(store.current.value?.savedMatch).toBeNull()
     expect(store.setCharacter('jizhou')).toEqual({ ok: true })
@@ -464,6 +465,59 @@ describe('localAccountStore（云端账号）', () => {
     ])
   })
 
+  it('savedMatch 出场局数与淘汰局数持久化：新字段原样保留，旧存档按 round - 1 补齐', async () => {
+    const fake = createFakeCloudApi()
+    const store = makeStore(memoryStorage(), fake)
+    await store.register('场均测试', '1234')
+    store.saveMatchProgress(savedMatch({
+      round: 7,
+      roundsPlayed: [7, 5, 0, 2.9],
+      eliminated: [
+        { name: '永丰霉鱼', total: -40, balance: -60, banked: 20, rounds: 12 },
+        { name: '峡江米粉', total: -5 },
+      ],
+    }))
+    expect(store.current.value?.savedMatch?.roundsPlayed).toEqual([7, 5, 0, 2])
+    expect(store.current.value?.savedMatch?.eliminated).toEqual([
+      { name: '永丰霉鱼', total: -40, balance: -60, banked: 20, rounds: 12 },
+      { name: '峡江米粉', total: -5 },
+    ])
+    await store.sync()
+    await store.logout()
+    await store.login('场均测试', '1234')
+    expect(store.current.value?.savedMatch?.roundsPlayed).toEqual([7, 5, 0, 2])
+    expect(store.current.value?.savedMatch?.eliminated).toEqual([
+      { name: '永丰霉鱼', total: -40, balance: -60, banked: 20, rounds: 12 },
+      { name: '峡江米粉', total: -5 },
+    ])
+
+    // 旧存档没有 roundsPlayed：按已打到第几局（round - 1）近似补齐四家，避免场均排名除以 0。
+    const legacyFake = createFakeCloudApi()
+    const legacyMatch = savedMatch({ round: 6 })
+    await legacyFake.seed({
+      username: '老场均', password: '1234', characterId: 'wanan', balance: 100, baseAmount: 1,
+      stats: { rounds: 3, wins: 1, netScore: 0, bankruptcies: 0, clears: 0 },
+      savedMatch: { ...legacyMatch, updatedAt: 1, roundsPlayed: undefined as unknown as number[] },
+      createdAt: 1, lastLoginAt: 1,
+    })
+    const legacyStore = makeStore(memoryStorage(), legacyFake)
+    expect(await legacyStore.login('老场均', '1234')).toEqual({ ok: true })
+    expect(legacyStore.current.value?.savedMatch?.roundsPlayed).toEqual([5, 5, 5, 5])
+
+    // 脏数据逐项兜底：非数字和负数按 0 / fallback 归整，小数向下取整。
+    const dirtyFake = createFakeCloudApi()
+    const dirtyMatch = savedMatch({ round: 5 })
+    await dirtyFake.seed({
+      username: '脏场均', password: '1234', characterId: 'wanan', balance: 100, baseAmount: 1,
+      stats: { rounds: 3, wins: 1, netScore: 0, bankruptcies: 0, clears: 0 },
+      savedMatch: { ...dirtyMatch, updatedAt: 1, roundsPlayed: [4, 'bad', -3, 2.9] as unknown as number[] },
+      createdAt: 1, lastLoginAt: 1,
+    })
+    const dirtyStore = makeStore(memoryStorage(), dirtyFake)
+    expect(await dirtyStore.login('脏场均', '1234')).toEqual({ ok: true })
+    expect(dirtyStore.current.value?.savedMatch?.roundsPlayed).toEqual([4, 4, 0, 2])
+  })
+
   it('records bankruptcy and clearing counts; restarting after bankruptcy resets balance and net score only', async () => {
     const fake = createFakeCloudApi()
     const store = makeStore(memoryStorage(), fake)
@@ -486,13 +540,13 @@ describe('localAccountStore（云端账号）', () => {
     })
 
     expect(store.restartAfterBankruptcy()).toEqual({ ok: true })
-    expect(store.current.value?.balance).toBe(1500)
+    expect(store.current.value?.balance).toBe(1000)
     // 破产不再清空闯关进度：存档保留下来当进度载体（对手名单/余额/已击败）
     expect(store.current.value?.savedMatch).not.toBeNull()
     expect(store.current.value?.stats).toEqual({ rounds: 2, wins: 1, netScore: 0, bankruptcies: 1, clears: 1 })
     await store.sync()
     expect(fake.peek('雀友一号')).toMatchObject({
-      balance: 1500,
+      balance: 1000,
       stats: { rounds: 2, wins: 1, netScore: 0, bankruptcies: 1, clears: 1 },
     })
 
@@ -511,14 +565,14 @@ describe('localAccountStore（云端账号）', () => {
     expect(store.resetRoundProgress()).toEqual({ ok: true })
     expect(store.current.value).toMatchObject({
       characterId: 'qingyuan',
-      balance: 1500,
+      balance: 1000,
       baseAmount: 1,
       savedMatch: null,
       stats: { rounds: 1, wins: 1, netScore: 0, bankruptcies: 0, clears: 1 },
     })
     await store.sync()
     expect(fake.peek('雀友一号')).toMatchObject({
-      balance: 1500,
+      balance: 1000,
       savedMatch: null,
       stats: { rounds: 1, wins: 1, netScore: 0, clears: 1 },
     })
@@ -547,7 +601,7 @@ describe('localAccountStore（云端账号）', () => {
     const store = makeStore(storage, fake)
     // 首屏立即用旧账号档案顶上，不闪登录页
     expect(store.current.value).toMatchObject({
-      username: '老玩家', characterId: 'qingyuan', balance: 1500, baseAmount: 1,
+      username: '老玩家', characterId: 'qingyuan', balance: 1000, baseAmount: 1,
     })
     expect(store.current.value?.stats).toEqual({ rounds: 9, wins: 4, netScore: 0, bankruptcies: 0, clears: 0 })
     expect(store.current.value?.savedMatch).toBeNull()
@@ -555,7 +609,7 @@ describe('localAccountStore（云端账号）', () => {
     await store.ready
     // 云端已有该账号（完整迁移），旧会话被替换成云端会话
     expect(fake.peek('老玩家')).toMatchObject({
-      characterId: 'qingyuan', balance: 1500, baseAmount: 1,
+      characterId: 'qingyuan', balance: 1000, baseAmount: 1,
       stats: { rounds: 9, wins: 4, netScore: 0, bankruptcies: 0, clears: 0 },
       savedMatch: null,
     })
@@ -566,7 +620,7 @@ describe('localAccountStore（云端账号）', () => {
     const app = makeStore(memoryStorage(), fake)
     expect(await app.login('老玩家', '1234')).toEqual({ ok: true })
     expect(app.current.value).toMatchObject({
-      username: '老玩家', characterId: 'qingyuan', balance: 1500, baseAmount: 1,
+      username: '老玩家', characterId: 'qingyuan', balance: 1000, baseAmount: 1,
       stats: { rounds: 9, wins: 4, netScore: 0, bankruptcies: 0, clears: 0 },
     })
   })
@@ -655,7 +709,7 @@ describe('localAccountStore（云端账号）', () => {
     storage.setItem('cobfeel_local_accounts_v1', JSON.stringify({
       老玩家: {
         version: 2, username: '老玩家', salt: 'q', passwordHash: await legacyPasswordHash('1234', 'q'),
-        characterId: 'anfu', balance: 1500, baseAmount: 1,
+        characterId: 'anfu', balance: 1000, baseAmount: 1,
         stats: { rounds: 10, wins: 2, netScore: 500, bankruptcies: 0, clears: 0 }, savedMatch: null, createdAt: 1, lastLoginAt: 2,
       },
     }))
@@ -691,7 +745,7 @@ describe('localAccountStore（云端账号）', () => {
     expect(store.current.value).toMatchObject({ characterId: 'jishui', balance: 1032 })
     expect(store.pendingSyncCount.value).toBe(1)
     expect(store.dirty.value).toBe(true)
-    expect(fake.peek('雀友一号')).toMatchObject({ characterId: 'wanan', balance: 1500, savedMatch: null })
+    expect(fake.peek('雀友一号')).toMatchObject({ characterId: 'wanan', balance: 1000, savedMatch: null })
 
     // 刷新页面（仍然断网）：缓存档案 + 待同步队列都还在
     const reopened = makeStore(storage, fake)
@@ -754,11 +808,11 @@ describe('localAccountStore（云端账号）', () => {
     expect(legacy.current.value?.balance).toBe(1000)
   })
 
-  it('新账号与对手同带 1500 元；中途余额保留，破产恢复按 1500 元，存档底注固定 1 元', async () => {
+  it('新账号与对手同带 1000 元；中途余额保留，破产恢复按 1000 元，存档底注固定 1 元', async () => {
     const fake = createFakeCloudApi()
     const store = makeStore(memoryStorage(), fake)
     await store.register('雀友一号', '1234')
-    expect(store.current.value).toMatchObject({ balance: 1500, baseAmount: 1 })
+    expect(store.current.value).toMatchObject({ balance: 1000, baseAmount: 1 })
 
     // 打了一局后余额 13 元，有存档；余额不会被改回起始资金
     store.applyRoundOutcome({ result: round(), balance: 13, clears: 1 })
@@ -766,7 +820,7 @@ describe('localAccountStore（云端账号）', () => {
     expect(store.current.value?.balance).toBe(13)
     expect(store.current.value?.savedMatch?.baseAmount).toBe(1)
 
-    // 破产后重新开始：恢复到起始资金 1500 元（不再按底注重算）
+    // 破产后重新开始：恢复到起始资金 1000 元（不再按底注重算）
     store.applyRoundOutcome({
       result: round({ winnerIndex: 1, scoreChanges: [{ playerIndex: 0, name: '我', avatar: '', score: -1, delta: -26 }] }),
       balance: 0,
@@ -774,7 +828,7 @@ describe('localAccountStore（云端账号）', () => {
     })
     expect(store.current.value?.balance).toBe(0)
     expect(store.restartAfterBankruptcy()).toEqual({ ok: true })
-    expect(store.current.value?.balance).toBe(1500)
+    expect(store.current.value?.balance).toBe(1000)
     expect(store.current.value?.savedMatch?.baseAmount).toBe(1)
   })
 
@@ -980,7 +1034,7 @@ describe('localAccountStore（云端账号）', () => {
     expect(profile.progression.region).toBe('jiangxi')
     expect(profile.progression.season).toBe(2)
     expect(profile.progression.championships.jian).toBe(1)
-    expect(profile.balance).toBe(1500)
+    expect(profile.balance).toBe(1000)
     expect(profile.savedMatch).toBeNull()
     expect(profile.stats.clears).toBe(1)
     // 击败决赛排名低于本家的对手（吉水腐竹 / 永丰霉鱼，吉安角色初始已解锁不重复提示）
@@ -1023,7 +1077,7 @@ describe('localAccountStore（云端账号）', () => {
     expect(profile.progression.region).toBe('jiangxi')
     expect(profile.progression.season).toBe(4)
     expect(profile.progression.relegatedEver).toBe(true)
-    expect(profile.balance).toBe(1500)
+    expect(profile.balance).toBe(1000)
     expect(profile.savedMatch).toBeNull()
     // 降级不清解锁与成就
     expect(profile.progression.unlockedCharacters).toEqual(expect.arrayContaining(['jx-nanchang', 'cn-beijing']))
@@ -1047,7 +1101,7 @@ describe('localAccountStore（云端账号）', () => {
     expect(store.current.value?.progression.region).toBe('jiangxi')
     // 余钱不足
     expect(store.buyCharacter('jx-nanchang').ok).toBe(false)
-    // 打到 1800 元：余钱 300（起始资金 1500），买南昌拌粉 25 元
+    // 打到 1800 元：余钱 800（起始资金 1000），买南昌拌粉 25 元
     store.applyRoundOutcome({ result: round(), balance: 1800 })
     const bought = store.buyCharacter('jx-nanchang')
     expect(bought.ok).toBe(true)
@@ -1103,7 +1157,7 @@ describe('localAccountStore（云端账号）', () => {
     expect(profile.progression.championships).toMatchObject({ jian: 1, jiangxi: 1, china: 1 })
     expect(profile.progression.unlockedCharacters).toEqual(expect.arrayContaining(['jx-nanchang', 'cn-beijing', 'w-japan']))
     expect(profile.progression.achievements['champion-jian']).toBeGreaterThan(0)
-    expect(profile.balance).toBe(1500)
+    expect(profile.balance).toBe(1000)
     expect(profile.savedMatch).toBeNull()
     expect(profile.stats.netScore).toBe(0)
     // 已在该赛区：不能再切
@@ -1115,7 +1169,7 @@ describe('localAccountStore（云端账号）', () => {
     expect(back.notice).toContain('切回世界赛区')
     expect(store.current.value?.progression.region).toBe('world')
     expect(store.current.value?.progression.rivalPool).toHaveLength(11)
-    expect(store.current.value?.balance).toBe(1500)
+    expect(store.current.value?.balance).toBe(1000)
   })
 
   it('破产状态下不能直接切换赛区：先点「重新开始」结算降级/重开', async () => {
@@ -1134,5 +1188,184 @@ describe('localAccountStore（云端账号）', () => {
     const bankrupt = store.handleBankruptcy()
     expect(bankrupt.ok).toBe(true)
     expect(store.current.value?.progression.region).toBe('jian')
+  })
+
+  it('本家破产重新入场：总资产 ≥ 起始资金才可入场，入场后余额 1000、剩余存入 = 总资产 − 1000，三家按换人规则对齐并存档', async () => {
+    const fake = createFakeCloudApi()
+    const store = makeStore(memoryStorage(), fake)
+    await store.register('重新入场', '1234')
+    store.setCharacter('jizhou')
+    store.applyRoundOutcome({ result: round(), balance: -60, bankrupt: true })
+    store.saveMatchProgress(savedMatch({
+      scores: [-60, 900, 1100, 920],
+      banked: [1200, 0, 0, 0],
+    }))
+    // 待选择重新入场仍算对局进行中：不能换角色
+    expect(store.setCharacter('jishui')).toMatchObject({ ok: false, error: expect.stringContaining('对局进行中') })
+    const result = store.reenterAfterBankruptcy()
+    expect(result).toEqual({
+      ok: true,
+      total: 1140,
+      balance: 1000,
+      banked: 140,
+      seats: [
+        { name: '青原土鸡', balance: 900, banked: 0, rounds: 2 },
+        { name: '吉水腐竹', balance: 1000, banked: 100, rounds: 2 },
+        { name: '永丰霉鱼', balance: 920, banked: 0, rounds: 2 },
+      ],
+    })
+    expect(store.current.value?.balance).toBe(1000)
+    expect(store.current.value?.savedMatch).toMatchObject({
+      scores: [1000, 900, 1000, 920],
+      banked: [140, 0, 100, 0],
+      rivalNames: ['青原土鸡', '吉水腐竹', '永丰霉鱼'],
+    })
+    await store.sync()
+    expect(fake.peek('重新入场')).toMatchObject({
+      balance: 1000,
+      savedMatch: { scores: [1000, 900, 1000, 920], banked: [140, 0, 100, 0] },
+    })
+  })
+
+  it('重新入场门槛：总资产不足 1000（负余额照扣）或没有待入场存档时拒绝，原状态保持不变', async () => {
+    const fake = createFakeCloudApi()
+    const store = makeStore(memoryStorage(), fake)
+    await store.register('入场不足', '1234')
+    expect(store.reenterAfterBankruptcy()).toMatchObject({ ok: false })
+    store.applyRoundOutcome({ result: round(), balance: -300, bankrupt: true })
+    store.saveMatchProgress(savedMatch({
+      scores: [-300, 900, 1100, 920],
+      banked: [1200, 0, 0, 0],
+    }))
+    const rejected = store.reenterAfterBankruptcy()
+    expect(rejected.ok).toBe(false)
+    expect(rejected.error).toContain('总资产不足')
+    expect(store.current.value?.balance).toBe(-300)
+    expect(store.current.value?.savedMatch?.scores[0]).toBe(-300)
+    expect(store.current.value?.savedMatch?.banked[0]).toBe(1200)
+    // 余额还够时也不能再次入场
+    store.applyRoundOutcome({ result: round(), balance: 900 })
+    expect(store.reenterAfterBankruptcy()).toMatchObject({ ok: false })
+  })
+
+  it('savedMatch 记录规则口径版本：新存档写当前版本，旧存档缺省为 0 并判定为过期', async () => {
+    const fake = createFakeCloudApi()
+    const store = makeStore(memoryStorage(), fake)
+    await store.register('规则版本', '1234')
+    store.saveMatchProgress(savedMatch())
+    expect(store.current.value?.savedMatch?.rulesVersion).toBe(TABLE_RULES_VERSION)
+    expect(isSavedMatchRulesOutdated(store.current.value?.savedMatch)).toBe(false)
+    await store.sync()
+
+    // 云端旧存档没有 rulesVersion：读入时保留为 0（旧版 v1），由页面提示并按新口径清档重开。
+    const legacyFake = createFakeCloudApi()
+    await legacyFake.seed({
+      username: '老规则', password: '1234', characterId: 'wanan', balance: 100, baseAmount: 1,
+      stats: { rounds: 3, wins: 1, netScore: 0, bankruptcies: 0, clears: 0 },
+      savedMatch: { ...savedMatch(), updatedAt: 1, rulesVersion: undefined as unknown as number },
+      createdAt: 1, lastLoginAt: 1,
+    })
+    const legacyStore = makeStore(memoryStorage(), legacyFake)
+    expect(await legacyStore.login('老规则', '1234')).toEqual({ ok: true })
+    expect(legacyStore.current.value?.savedMatch?.rulesVersion).toBe(0)
+    expect(isSavedMatchRulesOutdated(legacyStore.current.value?.savedMatch)).toBe(true)
+    expect(isSavedMatchRulesOutdated(null)).toBe(false)
+  })
+
+  it('cloud resetEpoch newer than local silently adopts cloud progress instead of prompting a conflict', async () => {
+    const fake = createFakeCloudApi()
+    const a = makeStore(memoryStorage(), fake)
+    await a.register('雀友一号', '1234')
+    a.applyRoundOutcome({ result: round(), balance: 980 })
+    await a.sync()
+    expect(a.current.value?.stats.rounds).toBe(1)
+    const staleRev = a.current.value?.rev
+    expect(staleRev).toBeGreaterThan(0)
+
+    // 云端被整体重置（运维重置账号）：干净档案 + resetEpoch 1，rev 继续前进
+    await fake.seed({
+      username: '雀友一号', password: '1234', characterId: 'jizhou', balance: 1000, baseAmount: 1,
+      stats: { rounds: 0, wins: 0, netScore: 0, bankruptcies: 0, clears: 0 }, savedMatch: null,
+      progression: defaultProgression('jizhou'), createdAt: 1, lastLoginAt: 1, resetEpoch: 1,
+    })
+    const resetter = makeStore(memoryStorage(), fake)
+    await resetter.login('雀友一号', '1234')
+    expect(resetter.current.value?.resetEpoch).toBe(1)
+    resetter.applyRoundOutcome({ result: round(), balance: 1012 })
+    await resetter.sync()
+
+    // A 端仍拿着重置前的旧草稿同步 → 服务端 409，但云端 resetEpoch 更大 → 自动载入云端，不弹冲突框
+    a.applyRoundOutcome({ result: round(), balance: 900 })
+    await a.sync()
+    expect(a.syncStatus.value).toBe('idle')
+    expect(a.conflict.value).toBeNull()
+    expect(a.dirty.value).toBe(false)
+    expect(a.current.value?.balance).toBe(1012)
+    expect(a.current.value?.stats.rounds).toBe(1)
+    expect(a.current.value?.resetEpoch).toBe(1)
+    expect(a.consumeNotice()).toContain('重置')
+    expect(fake.peek('雀友一号')).toMatchObject({ balance: 1012, stats: { rounds: 1 } })
+  })
+
+  it('cloudSynced 只在档案与云端确认一致后为 true（本地改动、离线、冲突期间为 false）', async () => {
+    const fake = createFakeCloudApi()
+    const a = makeStore(memoryStorage(), fake)
+    await a.register('同步标记', '1234')
+    expect(a.cloudSynced.value).toBe(true)
+
+    a.applyRoundOutcome({ result: round(), balance: 980 })
+    expect(a.cloudSynced.value).toBe(false)
+    await a.sync()
+    expect(a.cloudSynced.value).toBe(true)
+
+    // 另一台设备推进云端，A 端待同步改动触发冲突：冲突期间不得判定档案与云端一致
+    const b = makeStore(memoryStorage(), fake)
+    await b.login('同步标记', '1234')
+    b.applyRoundOutcome({ result: round(), balance: 1000 })
+    await b.sync()
+    a.applyRoundOutcome({ result: round(), balance: 960 })
+    await a.sync()
+    expect(a.conflict.value).not.toBeNull()
+    expect(a.cloudSynced.value).toBe(false)
+    a.resolveConflict('cloud')
+    expect(a.cloudSynced.value).toBe(true)
+    expect(a.current.value?.balance).toBe(1000)
+
+    // 离线保存失败：本机有未同步改动，同样视为未与云端一致
+    fake.setOffline(true)
+    a.applyRoundOutcome({ result: round(), balance: 990 })
+    await a.sync()
+    expect(a.syncStatus.value).toBe('offline')
+    expect(a.cloudSynced.value).toBe(false)
+  })
+
+  it('启动缓存里是旧版本存档、云端已是新版本时以云端为准，不把云端存档清掉（2026-12-27 事故回归）', async () => {
+    const fake = createFakeCloudApi()
+    const storage = memoryStorage()
+    const first = makeStore(storage, fake)
+    await first.register('回档防护', '1234')
+    first.saveMatchProgress(savedMatch({ rulesVersion: TABLE_RULES_VERSION, round: 82 }))
+    await first.sync()
+
+    // 事故现场：本机缓存里还留着旧版本号（0）的同一份存档，云端则是当前版本的档案
+    const stateKey = 'cobfeel_cloud_state_v1'
+    const cached = JSON.parse(storage.dump()[stateKey])
+    cached.profile.savedMatch.rulesVersion = 0
+    cached.profile.stats.rounds = 325
+    storage.setItem(stateKey, JSON.stringify(cached))
+
+    // 重开页面（新 store 读本地缓存）：同步完成前 cloudSynced 为 false，页面不会判定旧档并清档
+    const reloaded = makeStore(storage, fake)
+    expect(reloaded.current.value?.savedMatch?.rulesVersion).toBe(0)
+    expect(reloaded.cloudSynced.value).toBe(false)
+
+    await reloaded.ready
+    expect(reloaded.cloudSynced.value).toBe(true)
+    // 云端第 82 局原样保留，本机旧缓存被云端新档覆盖
+    expect(fake.peek('回档防护')?.savedMatch?.round).toBe(82)
+    expect(reloaded.current.value?.savedMatch?.round).toBe(82)
+    expect(reloaded.current.value?.savedMatch?.rulesVersion).toBe(TABLE_RULES_VERSION)
+    expect(reloaded.current.value?.savedMatch?.rivalNames).toEqual(savedMatch().rivalNames)
+    expect(reloaded.current.value?.stats.rounds).toBe(0)
   })
 })

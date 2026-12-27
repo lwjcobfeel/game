@@ -12,8 +12,13 @@ export const STORE_VERSION = 2
 export const USERNAME_PATTERN = /^[\u4e00-\u9fa5A-Za-z0-9_]{2,12}$/
 export const PASSWORD_MIN_LENGTH = 4
 export const PASSWORD_MAX_LENGTH = 32
-/** 起始资金（元）：全场固定 1 元场，本家与对手同额 1500 元。 */
-export const STARTING_BALANCE = 1500
+/** 起始资金（元）：全场固定 1 元场，本家与对手同额 1000 元。 */
+export const STARTING_BALANCE = 1000
+/**
+ * 牌桌规则 / 金额口径版本：必须与前端 src/game/core/rules/rulesVersion.ts 的 TABLE_RULES_VERSION 一致。
+ * 改动起始资金、封顶、杠分、番型等影响存档金额与排名口径的规则时 +1。
+ */
+export const TABLE_RULES_VERSION = 2
 /** 全场固定底注（元 / 底分）：1 元场，不再提供自定义底注；字段保留用于兼容旧存档，值恒为 1。 */
 export const DEFAULT_BASE_AMOUNT = 1
 export const RULESET_IDS = ['jianan-legacy']
@@ -21,7 +26,7 @@ export const RULESET_IDS = ['jianan-legacy']
 export const LEGACY_RULESET_ALIASES = { 'lotus-legacy': 'jianan-legacy' }
 export const MAX_SAVED_MATCH_NAME = 12
 /** 客户端保存协议版本：低于该版本的旧页面不允许再写云端，避免旧口径覆盖新数据。 */
-export const CLIENT_SCHEMA_VERSION = 5
+export const CLIENT_SCHEMA_VERSION = 6
 export function isClientSchemaSupported(body) {
   const version = Number(body?.clientSchema)
   return Number.isInteger(version) && version >= CLIENT_SCHEMA_VERSION
@@ -149,7 +154,7 @@ function normalizeBalance(value) {
   return Number.isFinite(numeric) ? Math.round(numeric) : startingBalance()
 }
 
-/** 每轮上场时带的钱（元）：全场固定 1 元场，本家与对手同额 1500 元。 */
+/** 每轮上场时带的钱（元）：全场固定 1 元场，本家与对手同额 1000 元。 */
 export function startingBalance() {
   return STARTING_BALANCE
 }
@@ -184,7 +189,7 @@ function normalizeStringList(value, maxLength = MAX_SAVED_MATCH_NAME) {
     : []
 }
 
-function normalizeSavedMatch(saved) {
+function normalizeSavedMatch(saved, defaultRulesVersion = 0) {
   if (!saved || typeof saved !== 'object') return null
   const rawRulesetId = typeof saved.rulesetId === 'string' ? saved.rulesetId : ''
   const rulesetId = LEGACY_RULESET_ALIASES[rawRulesetId] ?? rawRulesetId
@@ -203,14 +208,30 @@ function normalizeSavedMatch(saved) {
   const rivalNames = normalizeStringList(saved.rivalNames)
   const usedRivalNames = normalizeStringList(saved.usedRivalNames)
   const eliminated = normalizeEliminatedRivals(saved.eliminated)
+  // 旧存档缺少出场局数：用已打到第几局（round - 1）近似估算，保证场均净收益排名不除以 0、四家同分母。
+  const rawRoundsPlayed = Array.isArray(saved.roundsPlayed) ? saved.roundsPlayed : null
+  const fallbackRounds = Number.isFinite(round) ? Math.max(0, Math.floor(round) - 1) : 0
+  const roundsPlayed = [0, 1, 2, 3].map((index) => {
+    if (!rawRoundsPlayed) return fallbackRounds
+    return clampRounds(rawRoundsPlayed[index]) ?? fallbackRounds
+  })
   const handSeed = normalizeHandSeed(saved.handSeed)
   const handSnapshot = normalizeHandSnapshot(saved.handSnapshot)
   if (!rulesetId) return null
   if (!Number.isFinite(round) || round < 1 || !Number.isFinite(dealer) || !Number.isFinite(honba)) return null
   if (scores.length !== 4 || scores.some((score) => !Number.isFinite(score))) return null
   if (rivalNames.length !== 3) return null
+  // 旧客户端/未带字段的保存：按调用方给的默认版本落档（保存路径传当前版本，防止缓冲期旧页面把存档记成旧口径）；
+  // 明确写了版本号（含 0 或非法值）则按原值/旧版处理。
+  const fallbackRulesVersion = Number.isFinite(Number(defaultRulesVersion)) ? Math.max(0, Math.floor(Number(defaultRulesVersion))) : 0
+  const rawVersion = saved.rulesVersion
+  const rawRulesVersion = Number(rawVersion)
+  const rulesVersion = rawVersion === undefined || rawVersion === null
+    ? fallbackRulesVersion
+    : (Number.isFinite(rawRulesVersion) ? Math.max(0, Math.floor(rawRulesVersion)) : 0)
   return {
     rulesetId,
+    rulesVersion,
     // 全场固定 1 元场：旧存档的底注字段统一归一为 1。
     baseAmount: DEFAULT_BASE_AMOUNT,
     round: Math.floor(round),
@@ -218,6 +239,7 @@ function normalizeSavedMatch(saved) {
     honba: Math.max(0, Math.floor(honba)),
     scores,
     banked,
+    roundsPlayed,
     rivalNames,
     usedRivalNames: [...new Set([...usedRivalNames, ...rivalNames])],
     eliminated,
@@ -272,6 +294,12 @@ function clampSignedMoney(value) {
   return Math.min(1e9, Math.max(-1e9, Math.round(number)))
 }
 
+function clampRounds(value) {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return null
+  return Math.min(1_000_000, Math.max(0, Math.floor(number)))
+}
+
 function normalizeEliminatedRivals(raw) {
   if (!Array.isArray(raw)) return []
   const list = []
@@ -291,6 +319,8 @@ function normalizeEliminatedRivals(raw) {
       entry.banked = banked
       entry.total = clampSignedMoney(balance + banked) ?? entry.total
     }
+    const rounds = clampRounds(item.rounds)
+    if (rounds !== null) entry.rounds = rounds
     list.push(entry)
     if (list.length >= 12) break
   }
@@ -319,7 +349,15 @@ function mergeEliminatedRivals(existingMatch, incomingMatch) {
   const merged = []
   for (const item of incoming) {
     const prior = existing.find((entry) => entry.name === item.name && hasEliminatedDetail(entry))
-    merged.push(prior ? { ...prior } : { ...item })
+    if (!prior) {
+      merged.push({ ...item })
+      continue
+    }
+    // 已有明细为权威；旧记录缺少出场局数时，用新快照里的同名字段补上。
+    const withRounds = Number.isFinite(prior.rounds) || !Number.isFinite(item.rounds)
+      ? { ...prior }
+      : { ...prior, rounds: item.rounds }
+    merged.push(withRounds)
   }
   for (const prior of existing) {
     if (!hasEliminatedDetail(prior) || !incomingUsed.has(prior.name)) continue
@@ -375,7 +413,7 @@ export function normalizeProfileSnapshot(raw) {
   if (characterId === null) return null
   const stats = normalizeStats(raw.stats, false)
   const baseAmount = DEFAULT_BASE_AMOUNT
-  const savedMatch = normalizeSavedMatch(raw.savedMatch)
+  const savedMatch = normalizeSavedMatch(raw.savedMatch, TABLE_RULES_VERSION)
   const progression = normalizeProgressionSnapshot(raw.progression, { characterId, clears: stats.clears })
   // 角色必须是已解锁的（吉安 13 个初始解锁；其余靠击败或余钱购买，由客户端进度携带）
   if (characterId && !progression.unlockedCharacters.includes(characterId)) return null
@@ -413,6 +451,7 @@ function cloneSavedMatch(saved) {
       ...saved,
       scores: [...saved.scores],
       banked: Array.isArray(saved.banked) ? [...saved.banked] : [],
+      roundsPlayed: Array.isArray(saved.roundsPlayed) ? [...saved.roundsPlayed] : [],
       rivalNames: [...saved.rivalNames],
       usedRivalNames: [...saved.usedRivalNames],
       eliminated: Array.isArray(saved.eliminated) ? saved.eliminated.map((item) => ({ ...item })) : [],
@@ -441,6 +480,8 @@ export function publicProfile(account) {
     updatedAt: account.updatedAt ?? account.lastLoginAt,
     // 每次写操作 +1，客户端保存时带上它做并发校验（多设备同时改不会静默覆盖）
     rev: Number.isInteger(account.rev) && account.rev > 0 ? account.rev : 1,
+    // 账号被整体重置过几次（运维重置脚本 +1）：客户端发现云端比本机大时自动丢弃旧草稿，不再弹冲突框
+    resetEpoch: Number.isInteger(account.resetEpoch) && account.resetEpoch > 0 ? account.resetEpoch : 0,
   }
 }
 
@@ -597,7 +638,7 @@ export function createAccountService({ store, now = () => Date.now(), randomHex 
   function saveMatch(username, snapshot) {
     const account = store.getAccount(username)
     if (!account) return fail(404, 'no_account', '账号不存在')
-    let savedMatch = normalizeSavedMatch(snapshot)
+    let savedMatch = normalizeSavedMatch(snapshot, TABLE_RULES_VERSION)
     if (!savedMatch) return fail(400, 'invalid', '存档数据不合法')
     savedMatch.eliminated = mergeEliminatedRivals(account.savedMatch, savedMatch)
     savedMatch.updatedAt = stamp()
@@ -662,7 +703,7 @@ export function createAccountService({ store, now = () => Date.now(), randomHex 
     const account = store.getAccount(username)
     if (!account) return fail(404, 'no_account', '账号不存在')
     if (!isBroke(account.balance)) return fail(409, 'not_broke', '余额还够，不用重新开始')
-    // 恢复到起始资金（1500 元，与对手同额）。
+    // 恢复到起始资金（1000 元，与对手同额）。
     account.balance = startingBalance()
     account.stats = { ...account.stats, netScore: 0 }
     // 破产保留本轮闯关进度（savedMatch 里的对手名单/余额/已击败名单）

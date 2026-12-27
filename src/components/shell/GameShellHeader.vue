@@ -14,10 +14,12 @@ interface Props {
   matchName: string
   roundLabel: string
   honba: number
+  /** 庄家姓名；连庄时拼在「N连庄」后面。 */
+  dealerName?: string
   baseScore?: number
   /** 金额模式顶栏徽章文案（如「底注 1元」）；不给时沿用「底分N」。 */
   baseLabel?: string
-  /** 金额模式顶栏对手进度徽章（如「还差 10 个对手进决赛」）。 */
+  /** 金额模式顶栏对手进度徽章（如「还差 10 个对手 · 进入终局结算」）。 */
   rivalLabel?: string
   themeName: TableThemeName
   /** 本地账号手动保存：给了文案才显示「保存」按钮。 */
@@ -31,6 +33,7 @@ interface Props {
 
 const props = withDefaults(defineProps<Props>(), {
   baseScore: BASE_SCORE,
+  dealerName: '',
   saveLabel: '',
   saveDirty: false,
   saveTitle: '',
@@ -51,6 +54,19 @@ const audioPicker = ref<HTMLElement | null>(null)
 const { soundOn, bgmOn, effectsOn, bgmTrack, setBgmTrack } = useAudioControls()
 const bgmTracks = BGM_TRACKS.map((track) => ({ ...track }))
 const hasAudibleAudio = computed(() => soundOn.value && (bgmOn.value || effectsOn.value))
+/** 当前庄家文案：如「庄家 张三」；未知庄家名时为空。 */
+const dealerLabel = computed(() => (props.dealerName ? `庄家 ${props.dealerName}` : ''))
+/** 连庄次数文案：如「3连庄」；未连庄时为空。 */
+const honbaText = computed(() => (props.honba ? `${props.honba}连庄` : ''))
+/** 顶栏局数胶囊：如「第68局 · 庄家 张三 · 3连庄」；「无限局」不展示，未连庄时不显示连庄段。 */
+const roundSummary = computed(() => [
+  props.matchName && props.matchName !== '无限局' ? props.matchName : '',
+  props.roundLabel,
+  dealerLabel.value,
+  honbaText.value,
+].filter(Boolean).join(' · '))
+/** 亮牌阶段替代胶囊的徽章文案：如「庄家 张三 · 3连庄」。 */
+const honbaBadgeLabel = computed(() => [dealerLabel.value, honbaText.value].filter(Boolean).join(' · '))
 const themeOptions = TABLE_THEME_OPTIONS.map((option) => ({
   ...option,
   previewUrl: THEME_PRESENTATIONS[option.value].identity.previewUrl,
@@ -109,11 +125,11 @@ onBeforeUnmount(() => {
     :data-effects-enabled="effectsOn ? 'true' : 'false'"
   >
     <div v-if="hasPlayers" class="table-meta">
-      <div class="round-info">{{ matchName }} · {{ roundLabel }}<span v-if="honba" class="round-honba"> · {{ honba }}本场</span></div>
+      <div class="round-info">{{ roundSummary }}</div>
       <div class="base-score-badge">
         <span>{{ baseLabel ?? `底分${baseScore}` }}</span>
         <span v-if="rivalLabel" class="badge-rival" data-testid="rival-badge">{{ rivalLabel }}</span>
-        <span v-if="honba" class="badge-honba">{{ honba }}本场</span>
+        <span v-if="honba" class="badge-honba">{{ honbaBadgeLabel }}</span>
       </div>
     </div>
     <nav>

@@ -1,6 +1,7 @@
 // 吉安麻将·云端账号服务（HTTP 入口）。
 // 运行：node server.mjs（默认监听 0.0.0.0:5280，数据目录 /data 或环境变量 DATA_DIR）。
-// 数据：accounts.json（账号）/ sessions.json（登录令牌）/ backups/（每日备份，保留 14 份）；
+// 数据：accounts.json（账号）/ sessions.json（登录令牌）/ backups/（每日备份 accounts-YYYY-MM-DD.json 保留 14 份；
+// 账号重置前快照 accounts-reset-*.json 由 scripts/account-reset.mjs 保留最近 5 份）；
 // 落盘统一用 AES-256-GCM 加密（密钥来自 ACCOUNT_KEY_FILE，默认 /run/secrets/account.key，
 // 与数据目录分开放，单拿数据文件解不开）；旧明文文件启动时自动重新加密写回。
 // 通过站点 nginx 的 /api/account/ 反向代理对外提供；全部 JSON，无第三方依赖。

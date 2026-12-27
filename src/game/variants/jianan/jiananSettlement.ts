@@ -6,7 +6,9 @@ import {
   computeJingDeltas,
   describeJingSettlement,
   isTuiJingDeutsch,
+  canTuiJingWinOnDiscard,
   jingPaymentPerPayer,
+  jokerSelfDrawHitsCap,
   type JingHolding,
 } from './tuijingRules'
 import type { RuleSet } from '../../core/rules/ruleset'
@@ -14,6 +16,7 @@ import { applyWinScore, capWinDeltasToYuan } from './jiananScoring'
 import { removeLastDiscard } from '../../core/rules/actions'
 import type { JiananEndGameOptions, JiananGameState } from './jiananState'
 import { createSettlementTimeline, type SettlementWinContext } from '../../shared/settlement/settlementTimeline'
+import { tableVoiceSound } from '../../core/presentation/voicePacks'
 
 interface JiananSettlementOptions {
   state: JiananGameState
@@ -125,7 +128,11 @@ export function createJiananSettlement(options: JiananSettlementOptions) {
         ? (endOptions.robbedKongPlayerIndex ?? null)
         : (endOptions.sourceFrom ?? null),
     }),
-    getWinSound: ({ endOptions }) => endOptions.selfDraw ? 'zimo.mp3' : 'hu.mp3',
+    getWinSound: ({ endOptions, winnerIndex }) => tableVoiceSound(
+      endOptions.selfDraw ? 'zimo.mp3' : 'hu.mp3',
+      winnerIndex,
+      state.players.map((item) => item.name),
+    ),
     finalizeWin: ({ winnerIndex, winner, endOptions }: SettlementWinContext<JiananEndGameOptions>): RoundResult => {
       const winHand = endOptions.winHand ?? winner.hand
       const structural = options.structuralMeldCount(winnerIndex)
@@ -146,11 +153,11 @@ export function createJiananSettlement(options: JiananSettlementOptions) {
         : []
       // 吉安推精：正精2分/副精1分三家各付（每局必算，见 settleJingScore）；
       // 博精：胡牌者牌河里打出的正精每张 ×4、副精每张 ×2（连乘），叠加在胡分上（只加胡分，不决定能否胡）；
-      // 德国（无精或精全部还原）胡分 ×2，另每家固定加 5 个底注（原始分 500）。
+      // 德国（无精或精全部还原）胡分 ×2，牌型得分（含自摸/庄家/德国等倍数）算完后固定 +5 底注，最后整体乘博精倍数。
       const exposedTripletMeldCount = winner.melds.filter((meld) => (
         meld.type !== 'chi' && meld.type !== 'flower' && !meld.windKong
       )).length
-      const tuiJingDeutsch = isTuiJingDeutsch(winHand, state.jokerTiles.value, structural)
+      const tuiJingDeutsch = isTuiJingDeutsch(winHand, state.jokerTiles.value, structural, exposedTripletMeldCount)
       const boJing = computeBoJing(winner.discards, state.jokerTiles.value)
       const score = ruleset.fan?.scoreFan(
         winHand,
@@ -168,7 +175,7 @@ export function createJiananSettlement(options: JiananSettlementOptions) {
       )
         ?? { fan: 1, baseFan: 1, patterns: [{ label: '平胡', multiplier: 1 }], settlement: { H: 100, dealerPays: 200, nonDealerPays: 100, total: 400 } }
       // 抢杠胡按自摸型结算；只有普通点炮才对出铳者的那一笔再翻倍。
-      // 天胡/地胡走平收收付表（settlement.flat）：三家各付 底分×10，
+      // 天胡/地胡走平收收付表（settlement.flat）：三家各付 200 元（底分×200），
       // 因此即便地胡的 sourceFrom 是庄家，也不会被再翻倍。
       const sourceIndex = !flags.selfDraw && !flags.robbedKong && !flags.kongBloom
         ? (endOptions.sourceFrom ?? null)
@@ -179,6 +186,7 @@ export function createJiananSettlement(options: JiananSettlementOptions) {
         : applyWinScore(state.players, winnerIndex, score.settlement, state.dealer.value, sourceIndex)
       let totalWon = rawTotalWon
       let winCapApplied: number | null = null
+      let winCappedPlayerIndexes: number[] = []
       if (options.convertDeltas) {
         // 金额模式：按底注把这一笔胡分换算成整数元（四家零和），引擎分数直接就是余额（元）。
         const rawDeltas = state.players.map((player, index) => player.score - scoresBeforeWin[index])
@@ -188,6 +196,11 @@ export function createJiananSettlement(options: JiananSettlementOptions) {
         if (typeof cap === 'number' && Number.isFinite(cap) && cap > 0) {
           const capped = capWinDeltasToYuan(moneyDeltas, winnerIndex, cap)
           if (capped[winnerIndex] !== moneyDeltas[winnerIndex]) {
+            // 胡牌项原本应付超过封顶（被打爆）的输家：结算面板标「爆」。
+            const perPayerCap = Math.floor(cap)
+            winCappedPlayerIndexes = moneyDeltas
+              .map((delta, index) => (index !== winnerIndex && delta < -perPayerCap ? index : -1))
+              .filter((index) => index >= 0)
             moneyDeltas = capped
             winCapApplied = cap
           }
@@ -227,6 +240,7 @@ export function createJiananSettlement(options: JiananSettlementOptions) {
           ...jingDetails.map((label) => ({ label })),
         ],
         scoreBreakdown,
+        ...(winCappedPlayerIndexes.length ? { winCappedPlayerIndexes } : {}),
         totalWon,
         winType,
         ...endOptions,
@@ -283,6 +297,10 @@ export function createJiananSettlement(options: JiananSettlementOptions) {
       : winner.hand
     if (winningHand === null) return false
     const structural = options.structuralMeldCount(winnerIndex)
+    const exposedTripletMeldCount = winner.melds.filter((meld) => (
+      meld.type !== 'chi' && meld.type !== 'flower' && !meld.windKong
+    )).length
+    const meldTiles = winner.melds.flatMap((meld) => meld.tiles)
     const baseWin = ruleset.win.isWinningHand(
       winningHand,
       structural,
@@ -293,15 +311,47 @@ export function createJiananSettlement(options: JiananSettlementOptions) {
           ? [endOptions.winTile]
           : [],
         jokerSubstitutes: state.wildcardTiles.value,
-        exposedTripletMeldCount: winner.melds.filter((meld) => (
-          meld.type !== 'chi' && meld.type !== 'flower' && !meld.windKong
-        )).length,
+        exposedTripletMeldCount,
       },
     )
     if (!baseWin) return false
-    // 吉安推精胡牌资格：无论点炮/抢杠/地胡还是自摸、天胡、杠上开花，
-    // 都只有德国（手牌无精，或手里的精全部还原按原牌面使用）可以胡；手牌有精当万能牌一律不能胡。
-    return isTuiJingDeutsch(winningHand, state.jokerTiles.value, structural)
+    // 点炮 / 抢杠 / 地胡：任何情况都必须满足「手牌无精（无精德国）+ 自己已博精」，缺一只能自摸。
+    // 在结算入口再兜一次底，避免绕过回合层（或旧入口）的无博精点炮蒙混过关。
+    const discardLike = Boolean(endOptions.robbedKong) || Boolean(endOptions.dihu) || !endOptions.selfDraw
+    if (discardLike) {
+      if (!endOptions.winTile) return false
+      return canTuiJingWinOnDiscard(
+        true,
+        winner.hand,
+        endOptions.winTile,
+        structural,
+        state.jokerTiles.value,
+        state.wildcardTiles.value,
+        meldTiles,
+        winner.discards,
+      )
+    }
+    // 吉安推精胡牌资格：自摸、天胡、杠上开花默认只有德国
+    //（手牌无精，或手里的精全部还原按原牌面使用）可以胡。
+    if (isTuiJingDeutsch(winningHand, state.jokerTiles.value, structural, exposedTripletMeldCount)) return true
+    // 带精自摸放行：仅自摸/杠上开花（含杠开），按带精牌自摸结算至少有一家输家原本应付
+    // 超过封顶（300 元）时允许胡；点炮、抢杠、天胡/地胡仍要求德国。
+    if (!endOptions.selfDraw || endOptions.tianhu) return false
+    const cap = options.getWinCap?.()
+    if (typeof cap !== 'number' || !Number.isFinite(cap) || cap <= 0) return false
+    return jokerSelfDrawHitsCap({
+      winHand: winningHand,
+      exposedMeldCount: structural,
+      exposedTripletMeldCount,
+      jokers: state.jokerTiles.value,
+      jokerSubstitutes: state.wildcardTiles.value,
+      discards: winner.discards,
+      isDealer: winnerIndex === state.dealer.value,
+      kongBloom: Boolean(endOptions.kongBloom),
+      ruleset,
+      cap,
+      convertDeltas: options.convertDeltas,
+    })
   }
 
   return {

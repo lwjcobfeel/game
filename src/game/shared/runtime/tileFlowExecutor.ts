@@ -1,6 +1,7 @@
 import type { GamePhase, LastDiscard, RefLike } from '../../core/contracts/gamePort'
 import type { GamePlayer, TileType } from '../../core/contracts/types'
 import { sortTiles } from '../../core/rules/tiles'
+import { voicePackForTable } from '../../core/presentation/voicePacks'
 import { playDiscardName } from './discardAudio'
 import type { FollowDealerTracker } from './followDealer'
 
@@ -92,7 +93,7 @@ export function createTileFlowExecutor(options: TileFlowOptions) {
     options.controllers[playerIndex].onDiscarded?.()
     state.lastDiscard.value = { tile, from: playerIndex, id: Date.now() }
     options.playSound('dapai.mp3', 0.8)
-    state.lastDiscardSound.value = playDiscardName(tile, options)
+    state.lastDiscardSound.value = playDiscardName(tile, { ...options, voicePack: voicePackForTable(playerIndex, state.players.map((item) => item.name)) })
     state.phase.value = 'checking'
     options.stopCountdown()
     // 跟庄：出牌已落定，先做跟庄检测（可能触发庄家给付），再进入响应编排。

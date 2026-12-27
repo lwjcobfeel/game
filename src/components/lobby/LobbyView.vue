@@ -29,6 +29,8 @@ interface RivalSeatView {
   balance: number
   /** 累计存入（元） */
   banked?: number
+  /** 本赛季当前对手出场局数（排名按场均净收益算） */
+  rounds?: number
 }
 
 interface Props {
@@ -57,11 +59,15 @@ interface Props {
   syncLabel?: string
   syncTone?: 'ok' | 'busy' | 'warn' | 'error'
   saveBusy?: boolean
+  /** 破产待选择重新入场：总资产（存入 + 余额，负余额照扣）≥ 起始资金；未选择前存档保留。 */
+  pendingReentry?: { cost: number; total: number; balance: number; banked: number } | null
 }
 
 const props = defineProps<Props>()
 const emit = defineEmits<{
   startLocal: []
+  reenter: []
+  abandonReentry: []
   openReplay: []
   switchCharacter: []
   logoutAccount: []
@@ -125,6 +131,10 @@ const startHint = computed(() => {
   if (props.savedMatchLabel) return `上次对局未打完 · 点击直接继续上次对局（${currentRegionMeta.value.name} · 第 ${cycle.value} 季）`
   return `${currentRegionMeta.value.name} · 第 ${cycle.value} 季 · 底注 ${DEFAULT_BASE_AMOUNT} 元 · 你和对手各 ${aiStartBalance.value} 元`
 })
+/** 放弃重新入场的淘汰后果提示（与「重新开始」的现行破产规则一致）。 */
+const abandonReentryHint = computed(() => currentRegion.value === 'jian'
+  ? '吉安赛区强制重开新一季，角色解锁与成就保留'
+  : `降级至${REGIONS[demoteTarget.value].name}，按该级起始资金重新发放`)
 </script>
 
 <template>
@@ -225,7 +235,28 @@ const startHint = computed(() => {
         </section>
 
         <div class="lobby-cta">
+          <div v-if="pendingReentry" class="lobby-reentry" data-testid="lobby-reentry">
+            <p class="lobby-reentry-note" role="status" data-testid="lobby-reentry-notice">
+              已破产（余额不足 1 元）· 当前总资产 {{ pendingReentry.total }} 元 ≥ {{ pendingReentry.cost }} 元：可消耗 {{ pendingReentry.cost }} 元重新入场（余额 {{ pendingReentry.balance }} 元，剩余存入 {{ pendingReentry.banked }} 元）继续本赛季；放弃则判定淘汰（{{ abandonReentryHint }}）。
+            </p>
+            <button
+              class="start-button"
+              data-action-role="primary"
+              data-testid="reenter-local"
+              @click="emit('reenter')"
+            >
+              <b>消耗 {{ pendingReentry.cost }} 元重新入场</b>
+              <span>余额 {{ pendingReentry.balance }} 元 · 剩余存入 {{ pendingReentry.banked }} 元 · 继续本赛季</span>
+            </button>
+            <button
+              type="button"
+              class="text-button lobby-abandon"
+              data-testid="abandon-reentry-local"
+              @click="emit('abandonReentry')"
+            >放弃并淘汰（{{ abandonReentryHint }}）</button>
+          </div>
           <button
+            v-else
             class="start-button"
             :class="{ 'restart-button': broke }"
             data-action-role="primary"
@@ -330,6 +361,35 @@ const startHint = computed(() => {
 .lobby-cta .start-button b { font-size: 25px; letter-spacing: .14em; text-indent: .14em; line-height: 1.15; }
 .lobby-cta .start-button span { margin-top: 2px; font-size: 11px; letter-spacing: .04em; }
 .lobby-cta .lobby-links { justify-content: center; margin-top: 0; }
+.lobby-reentry {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: min(560px, 100%);
+}
+.lobby-reentry-note {
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid rgba(224, 138, 106, .55);
+  border-radius: 8px;
+  background: rgba(120, 42, 26, .28);
+  color: #ffcdb4;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: .02em;
+  text-align: center;
+}
+.lobby-reentry .start-button { width: 100%; }
+.lobby-reentry .lobby-abandon {
+  padding: 4px 10px;
+  font-size: 12px;
+  color: #e0b295;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.lobby-reentry .lobby-abandon:hover { color: #ffe0c8; }
 
 .start-button.restart-button {
   border-color: #d98a62;

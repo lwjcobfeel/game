@@ -1,9 +1,11 @@
 // 吉安「推精」规则：翻出的牌是指示牌不算精，往后推一张为正精、再推一张为副精。
-// 精分每局必算（正精 2 分、副精 1 分，三家各付），含冲关、霸王精；德国无精胡分 ×2，且 5 个底注并入基数一起乘倍数。
+// 精分每局必算（正精 2 分、副精 1 分，三家各付），含冲关、霸王精；德国无精胡分 ×2，牌型倍数算完后 +5 底注，最后整体乘博精倍数。
 // 杠精：手中凑齐 4 张同一种精（无需真杠）按杠分计，正精每家 40、副精每家 20。
 // 只做「看牌面 → 统计/结算」的纯函数，不触碰游戏状态。
-import type { TileType } from '../../core/contracts/types'
-import { evaluateBasePattern } from './jiananRules'
+import type { GamePlayer, TileType } from '../../core/contracts/types'
+import type { RuleSet } from '../../core/rules/ruleset'
+import { convertDeltasToYuan, DEFAULT_BASE_AMOUNT, winCapAmount } from '../../core/local/tableMoney'
+import { computeBoJing, evaluateBasePattern, JIANAN_RULESET, tuijingPatternOptions } from './jiananRules'
 
 /** 精分冲关门槛：精分（正精2分 + 副精1分）达到 5 分即冲关。 */
 export const CHONG_GUAN_SCORE = 5
@@ -160,25 +162,102 @@ export function isTuiJingDeutsch(
   winHand: readonly TileType[],
   jokers: readonly TileType[],
   exposedMeldCount = 0,
+  exposedTripletMeldCount?: number,
 ): boolean {
   if (!winHand.some((tile) => jokers.includes(tile))) return true
   // 无精、无白板替身重新判型：能成胡说明精一张都没当万能牌用。
-  return evaluateBasePattern([...winHand], exposedMeldCount, [], [], []) !== null
+  // 必须带上推精牌型口径（大七对 ×2、副露全刻/杠才判），否则大七对里的精还原会被漏判成「不是德国」。
+  return evaluateBasePattern(
+    [...winHand],
+    exposedMeldCount,
+    [],
+    [],
+    [],
+    tuijingPatternOptions(exposedTripletMeldCount),
+  ) !== null
+}
+
+/** 带精自摸按封顶放行的判定参数。 */
+export interface TuiJingJokerSelfDrawCapOptions {
+  /** 含摸到/胡牌张的完整手牌。 */
+  winHand: readonly TileType[]
+  exposedMeldCount: number
+  jokers: readonly TileType[]
+  jokerSubstitutes?: readonly TileType[]
+  /** 胡牌者自己的牌河（博精倍数）。 */
+  discards?: readonly TileType[]
+  /** 副露中刻子/杠数量（大七对判定）。 */
+  exposedTripletMeldCount?: number
+  /** 胡牌者是否庄家。 */
+  isDealer?: boolean
+  /** 是否杠上开花（自摸型额外 ×2）。 */
+  kongBloom?: boolean
+  ruleset?: RuleSet
+  /** 封顶上限（元），默认 1 元场的 300；非正数视为不封顶。 */
+  cap?: number
+  /** 原始分 → 元换算；不传按固定 1 元底注换算。 */
+  convertDeltas?: (deltas: number[]) => number[]
+}
+
+/**
+ * 带精自摸是否因「最少有一家被打爆（封顶）」而放行：
+ * 按这手带精牌（非德国）自摸的实际胡牌结算算分，若另外三家至少有一家原本应付超过封顶上限
+ * （会被压到 300 元），返回 true。只看胡牌项、不含精分；只用于自摸/杠上开花，点炮与抢杠不走这里。
+ */
+export function jokerSelfDrawHitsCap(options: TuiJingJokerSelfDrawCapOptions): boolean {
+  const ruleset = options.ruleset ?? JIANAN_RULESET
+  if (ruleset.id !== 'jianan-legacy') return false
+  const cap = options.cap ?? winCapAmount()
+  if (!Number.isFinite(cap) || cap <= 0) return false
+  const apply = ruleset.score.applyWinSettlement
+  if (!apply) return false
+  const jokers = [...options.jokers]
+  const score = ruleset.fan?.scoreFan(
+    [...options.winHand],
+    options.exposedMeldCount,
+    {
+      dealer: Boolean(options.isDealer),
+      selfDraw: true,
+      robbedKong: false,
+      kongBloom: Boolean(options.kongBloom),
+      tianhu: false,
+      dihu: false,
+    },
+    {
+      jokers,
+      ordinaryJokers: [],
+      jokerSubstitutes: [...(options.jokerSubstitutes ?? [])],
+      boJing: computeBoJing(options.discards ?? [], jokers),
+      tuijingDeutsch: false,
+      exposedTripletMeldCount: options.exposedTripletMeldCount ?? 0,
+    },
+  )
+  if (!score) return false
+  const virtualPlayers = [0, 1, 2, 3].map((seat) => ({ seat, score: 0 })) as unknown as GamePlayer[]
+  apply(virtualPlayers, 0, score.settlement, options.isDealer ? 0 : 1, null)
+  const rawDeltas = virtualPlayers.map((player) => player.score)
+  const moneyDeltas = options.convertDeltas
+    ? options.convertDeltas(rawDeltas)
+    : convertDeltasToYuan(rawDeltas, DEFAULT_BASE_AMOUNT, ruleset.baseScore)
+  const limit = Math.floor(cap)
+  return moneyDeltas.some((delta, index) => index !== 0 && delta < -limit)
 }
 
 /**
  * 推精自摸胡牌资格（自摸、天胡、杠上开花）：
  * - 手牌无精，或手里的精全部还原（按原牌面使用，即德国）→ 可以自摸；
- * - 手牌有精且当万能牌用（非精还原）→ 不能胡；博精只加胡分，不解锁胡牌。
- * 点炮/抢杠不走这里，另见 canTuiJingWinOnDiscard（手牌有精一律不行）。
+ * - 手牌有精且当万能牌用（非精还原）→ 默认不能胡；但若按自摸结算至少有一家输家被封顶
+ *   （每家最多出 300 元），另有 jokerSelfDrawHitsCap 放行（见调用方组合判断）。
+ * 博精只加胡分，不单独解锁胡牌；点炮/抢杠不走这里，另见 canTuiJingWinOnDiscard。
  */
 export function canTuiJingSelfDrawWin(
   winHand: readonly TileType[],
   exposedMeldCount: number,
   jokers: readonly TileType[],
   _discards: readonly TileType[] = [],
+  exposedTripletMeldCount?: number,
 ): boolean {
-  return isTuiJingDeutsch(winHand, jokers, exposedMeldCount)
+  return isTuiJingDeutsch(winHand, jokers, exposedMeldCount, exposedTripletMeldCount)
 }
 
 /**

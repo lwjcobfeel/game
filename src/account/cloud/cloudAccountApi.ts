@@ -7,7 +7,7 @@ import type { RegionProgression } from '../../game/core/local/regionProgression'
 import type { RegionId } from '../../game/core/local/tableCharacters'
 
 /** 保存协议版本：与服务端 accountCore.mjs 的 CLIENT_SCHEMA_VERSION 保持一致；旧页面缺少该字段会被拒收。 */
-export const CLIENT_SCHEMA_VERSION = 5
+export const CLIENT_SCHEMA_VERSION = 6
 
 export interface CloudAccountResult {
   ok: boolean

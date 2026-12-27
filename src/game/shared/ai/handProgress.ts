@@ -151,11 +151,6 @@ export function standardShanten(
   return result
 }
 
-const ORPHANS = new Set<TileType>([
-  'm1', 'm9', 'p1', 'p9', 's1', 's9',
-  'east', 'south', 'west', 'north', 'red', 'green', 'white',
-])
-
 function sevenPairsShanten(hand: readonly TileType[], wildcardTiles: ReadonlySet<TileType>) {
   const counts = new Map<TileType, number>()
   let jokers = 0
@@ -168,16 +163,6 @@ function sevenPairsShanten(hand: readonly TileType[], wildcardTiles: ReadonlySet
   jokers -= jokerPairs
   pairs += Math.floor(jokers / 2)
   return Math.max(0, 6 - pairs + Math.max(0, 7 - counts.size - Math.ceil(jokers / 2)))
-}
-
-function thirteenOrphansShanten(hand: readonly TileType[], wildcardTiles: ReadonlySet<TileType>) {
-  const natural = hand.filter((tile) => !wildcardTiles.has(tile))
-  const jokers = hand.length - natural.length
-  const unique = new Set(natural.filter((tile) => ORPHANS.has(tile))).size
-  const hasPair = [...ORPHANS].some((tile) => natural.filter((item) => item === tile).length >= 2)
-  const missing = Math.max(0, 13 - unique - jokers)
-  const spareJoker = Math.max(0, jokers - (13 - unique))
-  return Math.max(0, missing + (hasPair || spareJoker > 0 ? 0 : 1))
 }
 
 function spacedSuitCount(ranks: number[]) {
@@ -206,7 +191,6 @@ function shantenOf(hand: readonly TileType[], options: HandProgressOptions) {
   return Math.min(
     standard,
     sevenPairsShanten(hand, wildcardSet),
-    thirteenOrphansShanten(hand, wildcardSet),
     shiSanLanShanten(hand, wildcardSet),
   )
 }

@@ -5,7 +5,7 @@ import PlayerSeat from '../PlayerSeat.vue'
 import TableActionCue from './TableActionCue.vue'
 import PaintWarmup from './PaintWarmup.vue'
 import { probeGpu } from './three/gpuProbe'
-import TableControlIcon from './TableControlIcon.vue'
+import TingIcon from './TingIcon.vue'
 import DiscardWinCue from './DiscardWinCue.vue'
 import { boJingBadgeFor, claimSourceHint } from './tableHudHints'
 import { splitWinningTile } from '../../game/core/presentation/winEffect'
@@ -155,6 +155,7 @@ const presentedScoreFlowEvent = computed<ScoreFlowEvent | null>(() => props.scor
   ? { id: -1, deltas: [{ playerIndex: 0, amount: 800 }, { playerIndex: 1, amount: -800 }] }
   : null))
 const waitsOpen = ref(false)
+const waitsHovered = ref(false)
 const userNicknameOpen = ref(false)
 const tableReady = ref(false)
 // 软件渲染提示：360/旧 Chromium 关闭硬件加速时自动降画质，同时告诉用户怎么恢复满帧。
@@ -222,13 +223,19 @@ const hoveredWaits = computed(() => hoveredDiscard.value
   : null)
 const activeWaits = computed(() => hoveredWaits.value || props.userDiscardWaits
   || (props.selectedIndex < 0 && !props.isUserTurn ? props.userCurrentWaits : null))
+// 悬停「听」时还没选牌/没悬停手牌时的默认听口：优先取第一种可听打法，否则取当前手牌听口。
+const hoverWaits = computed(() => props.userTingOptions[0]
+  ?? (props.selectedIndex < 0 ? props.userCurrentWaits : null))
+const displayedWaits = computed(() => activeWaits.value ?? (waitsHovered.value ? hoverWaits.value : null))
 // 操作按钮行与倒计时同行：任一方可见时整行出现。
 const showTurnRow = computed(() => Boolean(props.actionPrompt || props.isUserTurn || props.userCurrentWaits))
 const tingDiscardTiles = computed(() => new Set(props.userTingOptions.map((option) => option.discard)))
 function isTingDiscard(_index: number, tile: TileType) {
   return props.isUserTurn && tingDiscardTiles.value.has(tile)
 }
-function toggleWaits() {
+function toggleWaits(event?: MouseEvent) {
+  // 桌面端悬停已经展开，鼠标点击不需要再加切换动作（否则点一下面板反而消失）；键盘回车与触屏仍走点击切换。
+  if (usesFinePointer() && event && event.detail > 0) return
   if (waitsOpen.value) { waitsOpen.value = false; return }
   if (!activeWaits.value && props.userTingOptions.length) {
     const index = props.user.hand.indexOf(props.userTingOptions[0].discard!)
@@ -320,12 +327,24 @@ watch([userIdentity, handRack], ([identity, rack], _, onCleanup) => {
 }, { flush: 'post' })
 
 watch(() => props.userDiscardWaits, (value) => { waitsOpen.value = Boolean(value) })
-watch(() => props.isUserTurn, (value) => { if (!value) waitsOpen.value = false })
+watch(() => props.isUserTurn, (value) => { if (!value) { waitsOpen.value = false; waitsHovered.value = false } })
 watch(() => props.userKongs, (kongs) => { if (!kongs.length) kongPickerOpen.value = false })
 watch(() => props.actionPrompt, () => { chiPickerOpen.value = false })
 
 function usesFinePointer() {
   return window.matchMedia('(hover: hover) and (pointer: fine)').matches
+}
+
+function hoverWaitsOpen() {
+  if (!usesFinePointer()) return
+  waitsHovered.value = true
+  if (displayedWaits.value) waitsOpen.value = true
+}
+
+function hoverWaitsClose() {
+  if (!usesFinePointer()) return
+  waitsHovered.value = false
+  waitsOpen.value = false
 }
 
 function previewDesktopWaits(tile: TileType, index: number) {
@@ -611,9 +630,15 @@ function onAvatarError(entry: GamePlayer) {
           <b>{{ tileName(claimSource.tile) }}</b>
         </div>
         <div class="action-bar">
-          <button v-if="userCurrentWaits || userTingOptions.length" class="action waiting-action" data-action-role="secondary" aria-label="查看听牌提示" :title="userCurrentWaits ? '已听牌，查看听口' : '查看打哪张可听'" :aria-expanded="waitsOpen" @click="toggleWaits">
-            <TableControlIcon name="waits" />
-          </button>
+          <div v-if="userCurrentWaits || userTingOptions.length" class="waiting-control">
+            <button class="action waiting-action" :class="{ 'is-ting': userCurrentWaits }" data-action-role="secondary" aria-label="查看听牌提示" :title="userCurrentWaits ? '已听牌，查看听口' : '查看打哪张可听'" :aria-expanded="waitsOpen || waitsHovered" @mouseenter="hoverWaitsOpen" @mouseleave="hoverWaitsClose" @click="toggleWaits">
+              <TingIcon />
+            </button>
+            <div v-if="displayedWaits && (waitsOpen || waitsHovered)" class="waiting-tip compact-waiting-tip">
+              <template v-if="displayedWaits.any"><strong>听任意</strong><em v-if="rulesetId === 'jianan-legacy'">仅自摸</em><em>{{ displayedWaits.remaining }}张</em></template>
+              <template v-else><div class="waiting-tiles"><div v-for="item in displayedWaits.tiles" :key="item.tile"><MahjongTile :tile="item.tile" :joker-tiles="jokerTiles" :wildcard-tiles="wildcardTiles" :joker-rank="jokerRankEnabled" :theme-name="themeName" small disabled /><small>{{ item.remaining }}张</small></div></div></template>
+            </div>
+          </div>
           <template v-if="actionPrompt?.type === 'claim'">
             <button v-if="actionPrompt.canHu" class="action hu" data-action-role="major" @click="$emit('hu')"><b>胡</b></button>
             <button v-if="actionPrompt.canPeng" class="action primary" data-action-role="primary" @click="$emit('peng')"><b>碰</b></button>
@@ -643,10 +668,6 @@ function onAvatarError(entry: GamePlayer) {
         </div>
         <div v-if="(isUserTurn || actionPrompt) && turnSeconds > 0" class="turn-timer" :class="{ 'prompt-timer': actionPrompt }"><span>{{ turnSeconds }}</span></div>
       </div>
-    </div>
-    <div v-if="activeWaits && waitsOpen" class="waiting-tip compact-waiting-tip">
-      <template v-if="activeWaits.any"><strong>听任意</strong><em v-if="rulesetId === 'jianan-legacy'">仅自摸</em><em>{{ activeWaits.remaining }}张</em></template>
-      <template v-else><div class="waiting-tiles"><div v-for="item in activeWaits.tiles" :key="item.tile"><MahjongTile :tile="item.tile" :joker-tiles="jokerTiles" :wildcard-tiles="wildcardTiles" :joker-rank="jokerRankEnabled" :theme-name="themeName" small disabled /><small>{{ item.remaining }}张</small></div></div></template>
     </div>
 
     <Transition name="modal">

@@ -544,7 +544,8 @@ button { font: inherit; }
 .action:hover { transform: translateY(-2px); }.action:disabled { opacity: .35; cursor: not-allowed; transform: none; }
 .action.hu { border-color: #c94e45; background: radial-gradient(circle at 40% 30%, #a13c36, #511c1b 65%, #180908); color: #ffdda0; }
 .action.pass { border-radius: 25px; border-color: #52675c; background: rgba(7,19,14,.85); color: #c6d0c9; }
-.waiting-tip { position: absolute; z-index: 46; bottom: clamp(120px, 17vh, 165px); left: 50%; display: flex; min-width: 190px; max-width: min(620px, 82vw); padding: 11px 13px; border: 1px solid color-mix(in srgb, var(--theme-border) 68%, transparent); border-radius: 9px; background: color-mix(in srgb, var(--theme-panel) 96%, transparent); transform: translateX(-50%); color: var(--theme-text); box-shadow: 0 8px 24px rgba(0,0,0,.55); }
+.waiting-control { position: relative; display: flex; flex: none; align-items: center; }
+.waiting-tip { position: absolute; z-index: 46; bottom: calc(100% + 10px); left: 50%; display: flex; min-width: 190px; max-width: min(620px, 82vw); padding: 11px 13px; border: 1px solid color-mix(in srgb, var(--theme-border) 68%, transparent); border-radius: 9px; background: color-mix(in srgb, var(--theme-panel) 96%, transparent); transform: translateX(-50%); color: var(--theme-text); box-shadow: 0 8px 24px rgba(0,0,0,.55); }
 .compact-waiting-tip { min-width: 0; align-items: center; justify-content: center; padding: 8px 10px; }
 .compact-waiting-tip > em { margin-left: 9px; padding: 4px 8px; border-radius: 4px; background: #28b8c7; color: #f4ffff; font-size: 13px; font-style: normal; font-weight: 800; white-space: nowrap; }
 .waiting-tip > strong { font: 900 23px "Noto Serif SC", serif; }
@@ -612,10 +613,84 @@ button { font: inherit; }
 .result-card::before { content: ""; position: absolute; inset: 7px; border: 1px solid rgba(211,175,91,.13); pointer-events: none; }
 
 .result-card > p { margin: 12px 0 5px; color: #c4ab73; font-size: clamp(14px, 1.15vw, 18px); font-weight: 700; letter-spacing: .22em; }.result-card h2 { margin: 0 0 17px; color: #fff0c8; font: 900 clamp(34px, 3vw, 46px) "Noto Serif SC", serif; }
-.round-rankings .player-line { white-space: nowrap; }
+.round-rankings .player-line { display: flex; align-items: center; min-width: 0; overflow: visible; text-overflow: clip; white-space: nowrap; }
+.round-rankings .player-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.round-rankings .player-line .mark, .round-rankings .player-line .capped-stamp { flex: 0 0 auto; }
 .round-rankings .mark { display: inline-block; margin-left: 4px; padding: 0 4px; border-radius: 3px; font-size: 10px; font-weight: 700; font-style: normal; line-height: 15px; vertical-align: 1px; }
 .round-rankings .mark.dealer { border: 1px solid rgba(214,70,80,.85); color: #ffd9d9; background: rgba(184,39,47,.28); }
 .round-rankings .mark.tenpai { border: 1px solid rgba(244,207,122,.7); color: #ffe6a5; background: rgba(208,170,86,.22); }
+/* 胡牌项超过封顶（每家最多出 300 元）被打爆的输家：亮橙实心「爆」章，一眼可辨。 */
+/* 胡牌项超过封顶（每家最多出 300 元）被打爆的输家：朱红圆章「爆」从上方重压落下并回弹，伴随冲击环。 */
+.round-rankings article.is-capped { border-color: rgba(255, 124, 88, .55); }
+.round-rankings .capped-stamp {
+  --stamp-delay: 0ms;
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: clamp(28px, 2.8vw, 40px);
+  height: clamp(28px, 2.8vw, 40px);
+  margin: 0 0 0 4px;
+  border: 2px solid #ffd9a0;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 34% 26%, rgba(255, 224, 180, .6), transparent 44%),
+    radial-gradient(circle at 50% 56%, #e8402a 0%, #c42313 58%, #8e140c 100%);
+  color: #fff4dc;
+  font: 900 clamp(15px, 1.55vw, 22px)/1 "Noto Serif SC", "Songti SC", serif;
+  font-style: normal;
+  letter-spacing: 0;
+  vertical-align: middle;
+  text-shadow: 0 1px 0 rgba(92, 8, 0, .75), 0 0 6px rgba(255, 190, 120, .45);
+  box-shadow:
+    0 0 0 1.5px rgba(120, 14, 4, .95),
+    0 0 0 3px rgba(255, 190, 120, .34),
+    0 0 14px rgba(255, 92, 40, .8),
+    0 4px 10px rgba(0, 0, 0, .55),
+    inset 0 0 9px rgba(90, 8, 0, .55);
+  transform: rotate(-10deg);
+  animation: capped-stamp-slam .52s cubic-bezier(.18, .86, .3, 1.16) var(--stamp-delay) both;
+}
+.round-rankings .capped-stamp::before {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border: 1px solid rgba(255, 233, 196, .55);
+  border-radius: 50%;
+  pointer-events: none;
+}
+.round-rankings .capped-stamp::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border: 2px solid rgba(255, 140, 80, .9);
+  border-radius: 50%;
+  opacity: 0;
+  pointer-events: none;
+  animation: capped-stamp-ripple .52s ease-out calc(var(--stamp-delay) + 240ms) both;
+}
+@keyframes capped-stamp-slam {
+  0% { opacity: 0; transform: translateY(-7px) scale(1.75) rotate(-24deg); filter: blur(2px); }
+  50% { opacity: 1; transform: translateY(0) scale(.82) rotate(-9deg); filter: blur(0); }
+  66% { transform: translateY(0) scale(1.16) rotate(-11deg); }
+  80% { transform: translateY(0) scale(.94) rotate(-9.5deg); }
+  91% { transform: translateY(0) scale(1.05) rotate(-10.5deg); }
+  100% { opacity: 1; transform: translateY(0) scale(1) rotate(-10deg); }
+}
+@keyframes capped-stamp-ripple {
+  0% { opacity: .95; transform: scale(.72); }
+  55% { opacity: .35; transform: scale(1.6); }
+  100% { opacity: 0; transform: scale(2.35); }
+}
+/* 触屏窄卡收小印章，避免挤压名字列。 */
+@media (hover: none) and (pointer: coarse) {
+  .round-rankings .capped-stamp { width: 23px; height: 23px; margin-left: 4px; border-width: 1.5px; font-size: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .round-rankings .capped-stamp, .round-rankings .capped-stamp::after { animation: none !important; }
+  .round-rankings .capped-stamp::after { opacity: 0; }
+}
 .score-total { display: flex; align-items: baseline; justify-content: center; gap: 13px; }.score-total span { color: #a9bbb1; font-size: clamp(14px, 1.1vw, 17px); }.score-total strong { color: #f4ca62; font: 800 clamp(45px, 4vw, 60px) Georgia, serif; }.score-total em { color: #e2bd61; font-size: clamp(16px, 1.35vw, 21px); font-weight: 700; font-style: normal; }
 .score-details { display: flex; flex-wrap: wrap; justify-content: center; gap: 9px; margin: 13px 0 19px; }.score-details span { padding: 7px 12px; border: 1px solid rgba(202,166,83,.34); border-radius: 4px; background: rgba(255,255,255,.025); color: #c4d0c9; font-size: clamp(13px, 1vw, 16px); }.score-details b { color: #ebca79; font-size: 1.08em; }
 /* 结算顶栏金额拆账：胡牌 / 精 / 本局总金额；精相关明细（博精 / 精分等）高亮填充，方便看精的倍数。 */
@@ -874,7 +949,7 @@ button { font: inherit; }
   .user-identity span { font-size: 13px; }
   /* 横向矮窗口中，功能区与计时器并排放在手牌上方居中，避免悬浮到牌河区域。 */
   .table-controls { gap: 6px; }
-  .waiting-tip { bottom: 60px; max-width: min(460px, 68vw); }
+  .waiting-tip { bottom: calc(100% + 6px); max-width: min(460px, 68vw); }
   .compact-waiting-tip { padding: 5px 7px; border-radius: 7px; }
   .waiting-tiles { gap: 4px; padding: 1px 1px 3px; }
   .waiting-tiles > div { gap: 2px; }
@@ -1630,7 +1705,7 @@ button { font: inherit; }
   .rules-panel header { position: sticky; z-index: 2; top: -16px; margin-bottom: 12px; padding-top: 4px; padding-bottom: 10px; background: var(--theme-panel-elevated); }
 
   .waiting-tip {
-    bottom: var(--controls-bottom);
+    bottom: calc(100% + 6px);
     max-width: calc(100cqw - var(--safe-left) - var(--safe-right) - 16px);
     max-height: min(42cqh, 150px);
     overflow: auto;
@@ -1940,6 +2015,11 @@ button { font: inherit; }
   animation: none !important;
   animation-delay: 0s !important;
 }
+/* 查看牌桌后重开结算不重播盖章动画，印章保持静态可见。 */
+.round-settlement.is-restored .round-rankings .capped-stamp, .round-settlement.is-restored .round-rankings .capped-stamp::after {
+  animation: none !important;
+}
+.round-settlement.is-restored .round-rankings .capped-stamp::after { opacity: 0; }
 
 @media (prefers-reduced-motion: reduce) {
   .chi-picker-option:hover { transform: none; }
@@ -2040,23 +2120,39 @@ button { font: inherit; }
 }
 
 
+/* 听牌提示按钮（方案 A：牌面「听」）：整枚按钮就是一张迷你麻将牌（见 TingIcon.vue），
+   去掉圆形操作按钮的底色与描边，让象牙牌面成为按钮本身。 */
 .game-app .table-controls .action.waiting-action {
+  position: relative;
   display: grid;
   place-items: center;
   flex: none;
   width: var(--control-hit-target);
   height: var(--control-hit-target);
   padding: 0;
-  border: 1px solid var(--theme-border);
-  border-radius: 9px;
-  background: var(--theme-panel);
+  border: 0;
+  border-radius: 0;
+  background: none;
   color: var(--theme-text);
-  box-shadow: 0 4px 10px #0007;
+  box-shadow: none;
+  filter: drop-shadow(0 4px 5px rgba(0, 0, 0, .42));
+  transition: transform .16s ease, filter .2s ease;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.game-app .table-controls .action.waiting-action:hover {
+  transform: translateY(-1.5px);
+  filter: drop-shadow(0 6px 8px rgba(0, 0, 0, .5));
+}
+.game-app .table-controls .action.waiting-action:active {
+  transform: translateY(.5px) scale(.97);
+}
+.game-app .table-controls .action.waiting-action:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--theme-accent) 86%, white);
+  outline-offset: 3px;
 }
 .game-app .table-controls .waiting-action[aria-expanded="true"] {
-  border-color: var(--theme-accent);
-  background: var(--theme-panel-elevated);
-  color: var(--theme-accent-text);
+  filter: drop-shadow(0 0 9px color-mix(in srgb, var(--theme-accent) 78%, transparent)) drop-shadow(0 4px 6px rgba(0, 0, 0, .45));
 }
 
 /* Keep seat identities compact at every touch-screen resolution, including

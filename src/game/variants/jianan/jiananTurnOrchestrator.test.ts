@@ -5,6 +5,7 @@ import type { JiananController } from './jiananControllers'
 import { canWinOnDiscard, tuijingPatternOptions } from './jiananRules'
 import { createJiananGameState, type JiananEndGameOptions } from './jiananState'
 import { createJiananTurnOrchestrator } from './jiananTurnOrchestrator'
+import { convertDeltasToYuan } from '../../core/local/tableMoney'
 
 function player(seat: number, hand: TileType[] = [], discards: TileType[] = []): GamePlayer {
   return {
@@ -648,5 +649,61 @@ describe('推精过手：失碰 / 漏胡', () => {
     await orchestrator.beginTurn(0, { skipDraw: true })
     expect(captured).toBeUndefined()
     expect(discardTile).toHaveBeenCalledWith(0, hand.length - 1)
+  })
+
+  it('带精自摸：按带精结算至少一家被封顶 300 时放行，回合上下文带标记并允许胡', async () => {
+    // 七星十三烂（4 番）用副精 m3 当万能牌补（带精非德国）。
+    const hand: TileType[] = [
+      'east', 'south', 'west', 'north', 'red', 'green', 'white',
+      'm1', 'm3', 'm7', 'p2', 'p5', 'p8', 's1',
+    ]
+    const state = createJiananGameState()
+    state.dealer.value = 0
+    state.phase.value = 'thinking'
+    state.players.push(
+      player(0, [...hand], ['m2', 'm2', 'm3']),
+      player(1),
+      player(2),
+      player(3),
+    )
+    state.jokerTiles.value = ['m2', 'm3']
+    state.wildcardTiles.value = []
+    state.wall.value = ['m9']
+    let captured: JiananEndGameOptions | undefined
+    let turnContext: Parameters<JiananController['requestTurn']>[0] | undefined
+    const controller: JiananController = {
+      requestTurn: async (ctx) => { turnContext = ctx; return { kind: 'win' } },
+      requestDiscardHu: async () => ({ kind: 'pass' }),
+      requestClaim: async () => ({ kind: 'pass' }),
+      requestChi: async () => ({ kind: 'pass' }),
+      requestRobKong: async () => 'pass',
+    }
+    const tableContext: ActionContext = {
+      players: state.players,
+      currentPlayer: state.currentPlayer,
+      showTableAction: vi.fn(),
+      showScoreFlow: vi.fn(),
+      playSound: vi.fn(),
+    }
+    const orchestrator = createJiananTurnOrchestrator({
+      state,
+      controllers: [controller, controller, controller, controller],
+      tableContext,
+      structuralMeldCount: () => 0,
+      drawFor: async () => true,
+      performConcealedKong: async () => {},
+      declareAddedKong: () => {},
+      settleAddedKong: () => undefined,
+      discardTile: vi.fn(),
+      endDraw: () => undefined,
+      endGame: (_winnerIndex, options) => { captured = options },
+      announce: () => {},
+      later: () => 0,
+      getWinCap: () => 300,
+      convertDeltas: (deltas) => convertDeltasToYuan(deltas, 1, 100),
+    })
+    await orchestrator.beginTurn(0, { skipDraw: true })
+    expect(turnContext?.jokerSelfDrawCap).toBe(true)
+    expect(captured).toMatchObject({ selfDraw: true })
   })
 })

@@ -96,7 +96,7 @@ function naturalTiles(hand: TileType[], jokers: TileType[], ordinaryJokers: Tile
 const WIND_CYCLE: TileType[] = ['east', 'south', 'west', 'north']
 const DRAGONS: TileType[] = ['red', 'green', 'white']
 
-export type BasePattern = 'pinghu' | 'sevenPairs' | 'bigSevenPairs' | 'shiSanLan' | 'qiXing' | 'thirteenOrphans'
+export type BasePattern = 'pinghu' | 'sevenPairs' | 'bigSevenPairs' | 'shiSanLan' | 'qiXing'
 
 export interface PatternResult {
   pattern: BasePattern
@@ -105,7 +105,7 @@ export interface PatternResult {
 
 /** 推精牌型判定选项（默认全关，保持推精基础口径）。 */
 export interface PatternOptions {
-  /** 大七对（碰碰胡）：四组刻子/杠 + 一对将算大七对（推精开启）。 */
+  /** 大七对（碰碰胡）：四组刻子/杠 + 一对将算大七对（推精开启，4 番）。 */
   bigSevenPairs?: boolean
   /**
    * 副露中「刻子/杠」的数量（碰、明杠、暗杠；不含吃、风杠）。
@@ -114,7 +114,7 @@ export interface PatternOptions {
   exposedTripletMeldCount?: number
 }
 
-/** 吉安推精牌型口径：大七对 ×2；有副露时副露须全为刻子/杠。 */
+/** 吉安推精牌型口径：大七对 4 番；有副露时副露须全为刻子/杠。 */
 export function tuijingPatternOptions(exposedTripletMeldCount?: number): PatternOptions {
   return { bigSevenPairs: true, exposedTripletMeldCount }
 }
@@ -125,7 +125,6 @@ const PATTERN_LABELS: Record<BasePattern, string> = {
   bigSevenPairs: '大七对',
   shiSanLan: '十三烂',
   qiXing: '七星十三烂',
-  thirteenOrphans: '十三幺',
 }
 
 export function patternLabel(pattern: BasePattern) {
@@ -452,50 +451,6 @@ export function isQiXingShiSanLan(
   return hasShiSanLanShape(hand, jokers, ordinaryJokers, jokerSubstitutes, true)
 }
 
-const THIRTEEN_ORPHAN_TILES: TileType[] = [
-  'm1', 'm9', 'p1', 'p9', 's1', 's9',
-  'east', 'south', 'west', 'north', 'red', 'green', 'white',
-]
-
-/** 十三幺：门前清，13 种幺九/字牌全有且其一成对（14 张内唯一重复）。精牌可替补缺失的幺九牌。 */
-export function isThirteenOrphans(
-  hand: TileType[],
-  jokers: TileType[] = [],
-  ordinaryJokers: TileType[] = [],
-  jokerSubstitutes: TileType[] = [],
-): boolean {
-  if (hand.length !== 14) return false
-  const naturals = naturalTiles(hand, jokers, ordinaryJokers, jokerSubstitutes)
-  // 非幺九牌不能混入；每种幺九牌最多 2 张（唯一一对）。
-  if (naturals.some((tile) => !THIRTEEN_ORPHAN_TILES.includes(tile))) return false
-  const counts = countTiles(naturals)
-  if (THIRTEEN_ORPHAN_TILES.some((tile) => (counts.get(tile) || 0) > 2)) return false
-
-  const { unrestricted, limited, limitedTiles } = wildcardCounts(hand, jokers, ordinaryJokers, jokerSubstitutes)
-  // 白板（limited）只能替补精牌面或白板本身；只有属于幺九牌的候选才可用。
-  const limitedCandidates = limitedTiles.filter((tile) => THIRTEEN_ORPHAN_TILES.includes(tile))
-
-  // 缺失的幺九牌种类必须由精牌补齐。
-  const missing = THIRTEEN_ORPHAN_TILES.filter((tile) => (counts.get(tile) || 0) === 0)
-  // 已有成对（count === 2）时，精牌只需补缺；否则还需一张精牌补成对子。
-  const alreadyPaired = THIRTEEN_ORPHAN_TILES.some((tile) => (counts.get(tile) || 0) === 2)
-  const totalWildcards = unrestricted + limited
-  if (missing.length > totalWildcards) return false
-  const spare = totalWildcards - missing.length
-  if (alreadyPaired ? spare !== 0 : spare !== 1) return false
-
-  // limited 只能补 limitedCandidates 中的种类：缺字中不属于 limitedCandidates 的必须用 unrestricted。
-  const missingLimitedEligible = missing.filter((tile) => limitedCandidates.includes(tile)).length
-  const missingUnrestrictedOnly = missing.length - missingLimitedEligible
-  if (missingUnrestrictedOnly > unrestricted) return false
-  // 成对那张：unrestricted 补缺后仍有余量可直接补任意已有 1 张的种类；
-  // 否则需 limited 补缺后仍有余量，且该 limited 能补到某个最终为 1 张的 limitedCandidates 种类。
-  if (alreadyPaired) return true
-  if (unrestricted - missingUnrestrictedOnly >= 1) return true
-  return limited >= missingLimitedEligible + 1
-    && (missingLimitedEligible >= 1 || limitedCandidates.some((tile) => (counts.get(tile) || 0) === 1))
-}
-
 function sortedTilesKey(tiles: readonly TileType[]) {
   return [...tiles].sort().join(',')
 }
@@ -504,7 +459,7 @@ const patternCache = new Map<string, PatternResult | null>()
 
 /**
  * 完整胡牌判定（带结果缓存）。特殊牌型仅在门前清（exposedMeldCount === 0 且 14 张）时判定，
- * 优先级：十三幺(8) > 七星十三烂(4) > 十三烂(2) > 七对子(2) > 平胡(1)。
+ * 优先级：七星十三烂(4) > 七对子(4) > 十三烂(2) > 平胡(1)。（吉安麻将不设十三幺）
  * 键为「副露数 + 精/白/手牌多重集」：判定只依赖各牌面张数，与排列顺序无关。
  * UI 听牌提示与 AI 听口枚举会反复对同一手牌求值，缓存可把重复开销降到 0。
  */
@@ -535,10 +490,9 @@ function evaluateBasePatternUncached(
   options: PatternOptions = {},
 ): PatternResult | null {
   if (exposedMeldCount === 0 && hand.length === 14) {
-    if (isThirteenOrphans(hand, jokers, ordinaryJokers, jokerSubstitutes)) return { pattern: 'thirteenOrphans', fan: 8 }
     if (isQiXingShiSanLan(hand, jokers, ordinaryJokers, jokerSubstitutes)) return { pattern: 'qiXing', fan: 4 }
     if (isShiSanLan(hand, jokers, ordinaryJokers, jokerSubstitutes)) return { pattern: 'shiSanLan', fan: 2 }
-    if (isSevenPairs(hand, jokers, ordinaryJokers, jokerSubstitutes)) return { pattern: 'sevenPairs', fan: 2 }
+    if (isSevenPairs(hand, jokers, ordinaryJokers, jokerSubstitutes)) return { pattern: 'sevenPairs', fan: 4 }
   }
   const neededMelds = 4 - exposedMeldCount
   if (hand.length !== neededMelds * 3 + 2) return null
@@ -548,7 +502,7 @@ function evaluateBasePatternUncached(
   if (options.bigSevenPairs
     && (exposedMeldCount === 0 || options.exposedTripletMeldCount === exposedMeldCount)
     && canMakeBigSevenPairs(naturals, unrestricted, neededMelds, limited, limitedTiles)) {
-    return { pattern: 'bigSevenPairs', fan: 2 }
+    return { pattern: 'bigSevenPairs', fan: 4 }
   }
   return canMakePinghu(naturals, unrestricted, neededMelds, limited, limitedTiles)
     ? { pattern: 'pinghu', fan: 1 }
@@ -564,12 +518,13 @@ export function isWinningHand(hand: TileType[], exposedMeldCount: number, jokers
 /** 结算底分：H = 底分 × 基础番数（与 JIANAN_RULESET.baseScore 同值）。 */
 export const FAN_UNIT = 100
 
-/** 天胡/地胡固定番数：三家各付「底分 × 10」，不叠加庄家/自摸/点炮者翻倍。 */
-export const OPENING_WIN_FAN = 10
+/** 天胡/地胡固定收付：三家各付「底分 × 200」（1 元场每家 200 元、赢家共 600 元），不叠加庄家/自摸/点炮者翻倍。 */
+export const OPENING_WIN_FAN = 200
 
 /**
- * 德国（无精 / 精全部还原）加计：除胡分 ×2 外，另把 5 个底注并入基数一起乘倍数。
- * 1 个底注 = FAN_UNIT（100）原始分；并入基数后随自摸/庄家/博精/德国等倍数一同放大。
+ * 德国（无精 / 精全部还原）加计：胡分先 ×2，等牌型得分（牌型番 × 自摸 / 抢杠 / 杠上开花 / 庄家 / 德国）
+ * 算完后，再固定加 5 个底注，最后整体乘博精倍数（+5 不再乘自摸/庄家/德国等倍数）。
+ * 1 个底注 = FAN_UNIT（100）原始分。
  */
 export const DEUTSCH_BONUS_UNITS = 5
 export const DEUTSCH_BONUS_POINTS = DEUTSCH_BONUS_UNITS * FAN_UNIT
@@ -625,7 +580,7 @@ export interface WinSettlement {
   flat?: boolean
   /**
    * 每家固定加计（原始分）：三家各付一份，不参与庄/闲分档、不随点炮者翻倍。
-   * 仅作为通用收付能力保留；推精德国加计现已并入基数参与倍数连乘，不再走这里。
+   * 推精德国的 +5 底注经此加入：已在分数里乘过博精，但不再吃自摸/庄家/点炮等翻倍。
    */
   bonusPerPayer?: number
 }
@@ -662,7 +617,7 @@ export function winPayments(
 }
 
 /**
- * 天胡/地胡收付表：未胡三家各付一份「底分 × 10」，合计 3H。
+ * 天胡/地胡收付表：未胡三家各付一份「底分 × 200」（1 元场每家 200 元），合计 3H。
  * 不计庄家 ×2、不计点炮者 ×2，也不叠加自摸/平胡（文档 §3、§7）。
  */
 export function openingWinPayments(): WinSettlement {
@@ -671,7 +626,7 @@ export function openingWinPayments(): WinSettlement {
 }
 
 /**
- * 结算详情。天胡/地胡（10 番）：三家各付「底分 × 10」，不计庄家 ×2、不计点炮者 ×2，
+ * 结算详情。天胡/地胡：三家各付「底分 × 200」（1 元场每家 200 元），不计庄家 ×2、不计点炮者 ×2，
  * 也不叠加自摸/平胡（文档 §3、§7）。
  * 其余：抢杠胡与杠上开花均「加计自摸和庄家」，即自摸 ×2 之外再各自 ×2。
  * 若手牌并非可胡牌型返回 null（调用方应已确认胡牌）。
@@ -698,45 +653,58 @@ export function scoreFan(
   }
   const base = evaluateBasePattern(hand, exposedMeldCount, jokers, ordinaryJokers, jokerSubstitutes, patternOptions)
   if (!base) return null
-  // 吉安推精：德国（无精或精全部还原）把 +5 个底注并入基数，随后一起参与所有倍数连乘。
+  // 吉安推精计分顺序：先算牌型得分 = 牌型番数 × 自摸/抢杠/杠上开花/庄家/德国 的倍数；
+  // 德国再把 5 个底注固定加在这份得分上（+5 不再乘上述倍数）；最后整体乘博精倍数。
   const deutschMultiplier = deutsch ? 2 : 1
-  const baseFan = base.fan + (deutsch ? DEUTSCH_BONUS_UNITS : 0)
-  let fan = baseFan
   const patterns: FanPattern[] = [{ label: PATTERN_LABELS[base.pattern], multiplier: base.fan }]
-  if (deutsch) patterns.push({ label: `德国 +${DEUTSCH_BONUS_UNITS} 底注（并入基数）` })
+  let scored = base.fan
   const selfDrawStyle = flags.selfDraw || flags.robbedKong || flags.kongBloom
   if (selfDrawStyle) {
-    fan *= 2
+    scored *= 2
     patterns.push({ label: '自摸', multiplier: 2 })
   }
   if (flags.robbedKong) {
-    fan *= 2
+    scored *= 2
     patterns.push({ label: '抢杠胡', multiplier: 2 })
   }
   if (flags.kongBloom) {
-    fan *= 2
+    scored *= 2
     patterns.push({ label: '杠上开花', multiplier: 2 })
   }
   if (flags.dealer) {
-    fan *= 2
+    scored *= 2
     patterns.push({ label: '庄家', multiplier: 2 })
   }
-  // 吉安博精：胡牌者每打出一张正精 ×4、副精 ×2，连乘。作用于展示番数与每家收付。
+  if (deutsch) {
+    scored *= deutschMultiplier
+    patterns.push({ label: '德国', multiplier: deutschMultiplier })
+    scored += DEUTSCH_BONUS_UNITS
+    patterns.push({ label: `德国 +${DEUTSCH_BONUS_UNITS} 底注（算完倍数后加）` })
+  }
+  // 吉安博精：胡牌者每打出一张正精 ×4、副精 ×2，连乘，放在最后乘「牌型得分（含 +5）」。
   const boJingMultiplier = boJing?.multiplier ?? 1
+  const fan = scored * boJingMultiplier
   if (boJingMultiplier > 1) {
-    fan *= boJingMultiplier
     patterns.push({ label: `博精 正精${boJing!.mainCount}·副精${boJing!.viceCount}`, multiplier: boJingMultiplier })
   }
-  // 吉安推精：德国胡分 ×2；+5 底注已并入基数，与自摸、庄家、抢杠、杠上开花、博精及德国 ×2 一起连乘。
-  if (deutsch) {
-    fan *= deutschMultiplier
-    patterns.push({ label: '德国', multiplier: deutschMultiplier })
-  }
-  const settlement = winPayments(baseFan * boJingMultiplier * deutschMultiplier, {
+  // 收付拆分：自摸 ×2、庄家相关 ×2、点炮者那一笔 ×2 由收付表 / 结算入口处理；
+  // 其余倍数（抢杠胡、杠上开花、德国、博精）并入收付表基数 H。
+  // 德国的 +5 底注不进 H：以 bonusPerPayer 在「所有倍数（含庄家/点炮翻倍）算完后」固定加，
+  // 只随博精倍数放大，不再吃自摸、庄家、点炮、德国等倍数。
+  const tableBaseFan = base.fan
+    * (flags.robbedKong ? 2 : 1)
+    * (flags.kongBloom ? 2 : 1)
+    * deutschMultiplier
+    * boJingMultiplier
+  const settlement = winPayments(tableBaseFan, {
     winnerIsDealer: flags.dealer,
     selfDrawStyle,
     discarderIsDealer: flags.discarderIsDealer,
   })
+  if (deutsch) {
+    settlement.bonusPerPayer = DEUTSCH_BONUS_UNITS * boJingMultiplier * FAN_UNIT
+    settlement.total += settlement.bonusPerPayer * 3
+  }
   return {
     fan,
     baseFan: base.fan,
@@ -947,7 +915,7 @@ export const JIANAN_RULESET: RuleSet = {
   score: {
     applyKongScore: (players, kongPlayerIndex, type, fromIndex = null) => {
       // 明杠（点杠）与补杠同口径：由放杠者（点杠者，或碰牌时打出这张牌的那家）单独出
-      // 3 个底分（原始 300），其余两家不出。
+      // 30 个底分（原始 3000，底注 1 元即 30 元），其余两家不出。
       if (type === 'discard' || type === 'added') {
         const payer = fromIndex
         if (
@@ -957,7 +925,7 @@ export const JIANAN_RULESET: RuleSet = {
           || !players[payer]
           || !players[kongPlayerIndex]
         ) return []
-        const payment = 300
+        const payment = 3000
         players[payer].score -= payment
         players[kongPlayerIndex].score += payment
         return [
@@ -965,9 +933,9 @@ export const JIANAN_RULESET: RuleSet = {
           { playerIndex: payer, amount: -payment },
         ]
       }
-      // 暗杠：其余三家每家出 2 个底分（原始 200）。
+      // 暗杠：其余三家每家出 20 个底分（原始 2000，底注 1 元即每家 20 元）。
       const payers = players.map((_, index) => index).filter((index) => index !== kongPlayerIndex)
-      const payment = 200
+      const payment = 2000
       const validPayers = payers.filter((index): index is number => Number.isInteger(index) && index !== kongPlayerIndex)
       validPayers.forEach((index) => {
         players[index].score -= payment

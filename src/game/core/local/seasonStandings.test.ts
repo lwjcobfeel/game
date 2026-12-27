@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { RIVAL_SEED_NAMES } from './localGameConfig'
 import { buildSeasonStandings } from './seasonStandings'
 
-describe('赛区排名（本赛季总资产榜）', () => {
+describe('赛区排名（本赛季场均净收益榜）', () => {
   const pool = [...RIVAL_SEED_NAMES]
 
   it('在座、已淘汰、未上场分三类：按桌上余额 + 存入排名，前 2 名进入晋级区，未上场不排名', () => {
@@ -15,7 +15,7 @@ describe('赛区排名（本赛季总资产榜）', () => {
       usedRivalNames: [pool[0], pool[1], pool[2], pool[3]],
       scores: [500, 500, 5, 500],
       banked: [915, 97, 0, 0],
-      eliminated: [{ name: pool[2], total: 130 }],
+      eliminated: [{ name: pool[2], total: 130, rounds: 1 }],
       started: true,
     })
     expect(rows.slice(0, 5).map((row) => ({
@@ -140,5 +140,90 @@ describe('赛区排名（本赛季总资产榜）', () => {
     expect(rows.filter((row) => row.state === 'waiting')).toHaveLength(11)
     expect(rows.filter((row) => row.name === pool[0])).toHaveLength(1)
     expect(rows.every((row) => row.rank === null && !row.inPromotionZone)).toBe(true)
+  })
+
+  it('按场均净收益排名：后来上场的对手总资产更低，只要场均更高就排在早场对手前面', () => {
+    const rows = buildSeasonStandings({
+      humanName: '吉州薄酥',
+      humanBalance: 1000,
+      humanBanked: 0,
+      rivalPool: pool,
+      rivalNames: [pool[1], pool[2], pool[11]],
+      usedRivalNames: [pool[0], pool[1], pool[2], pool[11]],
+      scores: [1000, 1000, 1000, 1000],
+      banked: [0, 600, 0, 150],
+      roundsPlayed: [10, 30, 20, 2],
+      eliminated: [{ name: pool[0], total: 0, balance: 0, banked: 0, rounds: 10 }],
+      started: true,
+    })
+    expect(rows.slice(0, 5).map((row) => ({
+      rank: row.rank,
+      name: row.name,
+      state: row.state,
+      total: row.total,
+      rounds: row.rounds,
+      net: row.net,
+      averageNet: row.averageNet,
+      promo: row.inPromotionZone,
+    }))).toEqual([
+      { rank: 1, name: pool[11], state: 'active', total: 1150, rounds: 2, net: 150, averageNet: 75, promo: true },
+      { rank: 2, name: pool[1], state: 'active', total: 1600, rounds: 30, net: 600, averageNet: 20, promo: true },
+      { rank: 3, name: '吉州薄酥', state: 'human', total: 1000, rounds: 10, net: 0, averageNet: 0, promo: false },
+      { rank: 4, name: pool[2], state: 'active', total: 1000, rounds: 20, net: 0, averageNet: 0, promo: false },
+      { rank: 5, name: pool[0], state: 'defeated', total: 0, rounds: 10, net: -1000, averageNet: -100, promo: false },
+    ])
+  })
+
+  it('出场局数：淘汰快照按出局局数算；旧记录缺局数标未记录（不算场均、排最后，不借用本家局数）；0 局按 1 局算不出现 NaN', () => {
+    const rows = buildSeasonStandings({
+      humanName: '吉州薄酥',
+      humanBalance: 1000,
+      rivalPool: pool.slice(0, 4),
+      rivalNames: [pool[1], pool[2]],
+      usedRivalNames: [pool[0], pool[1], pool[2], pool[3]],
+      scores: [1000, 1000, 1000, 0],
+      banked: [0, 0, 0, 0],
+      roundsPlayed: [4, 4, 0, 0],
+      fallbackRounds: 8,
+      eliminated: [
+        { name: pool[0], total: 0, balance: 0, banked: 0, rounds: 8 },
+        { name: pool[3], total: -100 },
+      ],
+      started: true,
+    })
+    expect(rows.slice(0, 5).map((row) => ({
+      rank: row.rank,
+      name: row.name,
+      rounds: row.rounds,
+      net: row.net,
+      averageNet: row.averageNet,
+    }))).toEqual([
+      { rank: 1, name: '吉州薄酥', rounds: 4, net: 0, averageNet: 0 },
+      { rank: 2, name: pool[1], rounds: 4, net: 0, averageNet: 0 },
+      { rank: 3, name: pool[2], rounds: 0, net: 0, averageNet: 0 },
+      { rank: 4, name: pool[0], rounds: 8, net: -1000, averageNet: -125 },
+      { rank: 5, name: pool[3], rounds: null, net: -1100, averageNet: null },
+    ])
+    expect(rows.every((row) => row.averageNet === null || Number.isFinite(row.averageNet))).toBe(true)
+  })
+
+  it('在座/本家缺 roundsPlayed 时仍用 fallbackRounds 兜底；旧淘汰记录缺局数始终为 null 不参与场均排名', () => {
+    const rows = buildSeasonStandings({
+      humanName: '吉州薄酥',
+      humanBalance: 1000,
+      rivalPool: pool.slice(0, 3),
+      rivalNames: [pool[0], pool[1]],
+      usedRivalNames: [pool[0], pool[1], pool[2]],
+      scores: [1000, 1000, 1000, 0],
+      banked: [0, 0, 0, 0],
+      fallbackRounds: 6,
+      eliminated: [{ name: pool[2], total: -200 }],
+      started: true,
+    })
+    expect(rows.find((row) => row.state === 'human')).toMatchObject({ rounds: 6, averageNet: 0 })
+    expect(rows.find((row) => row.name === pool[0])).toMatchObject({ rounds: 6, averageNet: 0 })
+    expect(rows.find((row) => row.name === pool[1])).toMatchObject({ rounds: 6, averageNet: 0 })
+    const defeated = rows.find((row) => row.name === pool[2])
+    expect(defeated).toMatchObject({ rounds: null, net: -1200, averageNet: null, rank: 4 })
   })
 })

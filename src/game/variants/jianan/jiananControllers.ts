@@ -8,7 +8,7 @@ import type { RuleSet } from '../../core/rules/ruleset'
 import { decideRobKong } from './jiananAi'
 import type { JiananTurnDecision } from './jiananAi'
 import { runJiananAiClaim, runJiananAiTurn } from './jiananAiWorkerClient'
-import { canTuiJingSelfDrawWin } from './tuijingRules'
+import { canTuiJingSelfDrawWin, canTuiJingWinOnDiscard } from './tuijingRules'
 import { projectKongBloom } from './kongProjection'
 import { createPendingAction } from '../../shared/runtime/pendingAction'
 import type { OpponentView } from './aiRead'
@@ -40,6 +40,8 @@ export interface JiananTurnContext {
   jokerSubstitutes?: TileType[]
   /** 自己本局的牌河（推精「博精」判定：牌河里留着打出去的精才算博精）。 */
   selfDiscards?: TileType[]
+  /** 推精带精自摸放行：手牌有精且非德国时，按自摸结算至少一家输家被封顶 300 元（由回合层预计算）。 */
+  jokerSelfDrawCap?: boolean
   /** 其余三家公开信息（牌河 + 副露），AI 防守读牌用。 */
   opponents?: OpponentView[]
   ruleset?: RuleSet
@@ -59,6 +61,10 @@ export interface JiananHuContext {
   chiOptions: ChiMeld[]
   visibleTiles?: TileType[]
   jokerSubstitutes?: TileType[]
+  /** 自己的副露（推精点炮无精判定要连同副露一起看）。 */
+  melds?: Meld[]
+  /** 自己本局的牌河（推精点炮须已博精）。 */
+  selfDiscards?: TileType[]
   ruleset?: RuleSet
 }
 
@@ -106,9 +112,15 @@ export interface JiananChiContext {
 export interface JiananRobKongContext {
   hand: TileType[]
   exposedMelds: number
+  exposedTripletMeldCount?: number
   tile: TileType
   from: number
   jokers: TileType[]
+  jokerSubstitutes?: TileType[]
+  /** 自己的副露（推精抢杠无精判定要连同副露一起看）。 */
+  melds?: Meld[]
+  /** 自己本局的牌河（推精抢杠须已博精）。 */
+  selfDiscards?: TileType[]
   ruleset?: RuleSet
 }
 
@@ -196,7 +208,7 @@ export class JiananHumanController implements JiananController {
       exposedTripletMeldCount,
     })
     this.bridge.canHu.value = !ctx.skipDraw && structuralWin
-      && canTuiJingSelfDrawWin(ctx.hand, ctx.exposedMelds, ctx.jokers)
+      && (canTuiJingSelfDrawWin(ctx.hand, ctx.exposedMelds, ctx.jokers, [], exposedTripletMeldCount) || Boolean(ctx.jokerSelfDrawCap))
     this.bridge.canKong.value = []
     this.bridge.activateTurn()
     return this.turnAction.request()
@@ -370,6 +382,7 @@ export class JiananAiController implements JiananController {
       wallCount: ctx.wallCount,
       jokerSubstitutes: ctx.jokerSubstitutes,
       selfDiscards: ctx.selfDiscards,
+      jokerSelfDrawCap: ctx.jokerSelfDrawCap,
       opponents: ctx.opponents,
       rulesetId: ctx.ruleset?.id,
       style: this.getStyle(),
@@ -384,7 +397,7 @@ export class JiananAiController implements JiananController {
     }).guaranteedKongBloom) return { kind: 'gang' }
     const ruleset = ctx.ruleset ?? JIANAN_RULESET
     const jokerSubstitutes = ctx.jokerSubstitutes ?? ['white']
-    return ruleset.win.isWinningHand(
+    const structuralWin = ruleset.win.isWinningHand(
       [...ctx.hand, ctx.tile],
       ctx.exposedMelds,
       {
@@ -394,8 +407,20 @@ export class JiananAiController implements JiananController {
         exposedTripletMeldCount: ctx.exposedTripletMeldCount,
       },
     )
-      ? { kind: 'win' }
-      : { kind: 'pass' }
+    if (!structuralWin) return { kind: 'pass' }
+    // 控制器自身再验一次推精点炮资格（手牌与副露全无精 + 自己已博精），
+    // 与回合层 / 结算层同口径；以后控制器被复用到其它入口也不会放行无博精点炮。
+    if (ruleset.id === 'jianan-legacy' && !canTuiJingWinOnDiscard(
+      true,
+      ctx.hand,
+      ctx.tile,
+      ctx.exposedMelds,
+      ctx.jokers,
+      jokerSubstitutes,
+      (ctx.melds ?? []).flatMap((meld) => meld.tiles),
+      ctx.selfDiscards ?? [],
+    )) return { kind: 'pass' }
+    return { kind: 'win' }
   }
 
   async requestClaim(ctx: JiananClaimContext): Promise<JiananClaimAction> {
@@ -403,6 +428,7 @@ export class JiananAiController implements JiananController {
     const decision = await runJiananAiClaim({
       hand: ctx.hand,
       exposedMelds: ctx.exposedMelds,
+      melds: ctx.melds,
       canPeng: ctx.canPeng,
       canGang: ctx.canGang,
       tile: ctx.tile,
@@ -433,6 +459,7 @@ export class JiananAiController implements JiananController {
     const decision = await runJiananAiClaim({
       hand: ctx.hand,
       exposedMelds: ctx.exposedMelds ?? 0,
+      melds: ctx.melds,
       canPeng: false,
       canGang: false,
       tile: ctx.tile,
@@ -455,6 +482,25 @@ export class JiananAiController implements JiananController {
   }
 
   async requestRobKong(ctx: JiananRobKongContext): Promise<JiananRobKongAction> {
+    const ruleset = ctx.ruleset ?? JIANAN_RULESET
+    const jokerSubstitutes = ctx.jokerSubstitutes ?? ['white']
+    const canRob = ruleset.win.canRobKong(ctx.hand, ctx.tile, ctx.exposedMelds, {
+      jokers: ctx.jokers,
+      jokerSubstitutes,
+      exposedTripletMeldCount: ctx.exposedTripletMeldCount,
+    })
+    if (!canRob) return 'pass'
+    // 抢杠视同他家出张：推精同样要求手牌与副露无精且自己已博精，控制器内独立兜底。
+    if (ruleset.id === 'jianan-legacy' && !canTuiJingWinOnDiscard(
+      true,
+      ctx.hand,
+      ctx.tile,
+      ctx.exposedMelds,
+      ctx.jokers,
+      jokerSubstitutes,
+      (ctx.melds ?? []).flatMap((meld) => meld.tiles),
+      ctx.selfDiscards ?? [],
+    )) return 'pass'
     return decideRobKong({ hand: ctx.hand, exposedMelds: ctx.exposedMelds, tile: ctx.tile, from: ctx.from, jokers: ctx.jokers })
   }
 

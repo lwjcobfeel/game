@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { type RivalProgress } from '../../game/core/local/tableMoney'
+import { startingBalance, type RivalProgress } from '../../game/core/local/tableMoney'
 import { type RivalWallItem } from '../../game/core/local/rivalProfiles'
 
 interface RivalSeatView {
@@ -9,6 +9,8 @@ interface RivalSeatView {
   balance: number
   /** 累计存入（元）：换人时超过起始资金的余额自动存入，低于时可用于回补桌上差额 */
   banked?: number
+  /** 本赛季当前对手出场局数（排名按场均净收益算） */
+  rounds?: number
 }
 
 const props = defineProps<{
@@ -35,9 +37,17 @@ const aiBalance = computed(() => (Number.isFinite(Number(props.aiInitialBalance)
   : '—'))
 const cycleNo = computed(() => Math.max(1, Math.floor(Number(props.cycle) || 1)))
 const hasWall = computed(() => Boolean(props.wall && props.wall.length))
-/** 座位总资产 = 桌上余额 + 存入（终局排名就按这个数，被打光者按结算后余额计入）。 */
+/** 座位总资产 = 桌上余额 + 存入（排名按 场均净收益 =（总资产 − 起始资金）÷ 出场局数 计算）。 */
 function seatTotal(seat: RivalSeatView): number {
   return Math.max(0, Math.round(Number(seat.balance) || 0)) + Math.max(0, Math.round(Number(seat.banked) || 0))
+}
+/** 座位场均净收益：净收益 ÷ 出场局数（0 局按 1 局算），显示保留 1 位小数、正数带 + 号。 */
+function seatAverageText(seat: RivalSeatView): string {
+  const rounds = Math.max(1, Math.floor(Number(seat.rounds) || 0))
+  const value = (seatTotal(seat) - startingBalance()) / rounds
+  const rounded = Math.round(value * 10) / 10
+  if (rounded === 0) return '0.0'
+  return rounded > 0 ? `+${rounded.toFixed(1)}` : rounded.toFixed(1)
 }
 </script>
 
@@ -45,7 +55,7 @@ function seatTotal(seat: RivalSeatView): number {
   <section class="rival-card" data-testid="rival-progress" aria-label="对手情况与通关进度">
     <header class="rival-head">
       <span class="rival-title">对手墙<em class="rival-cycle" data-testid="rival-cycle">第 {{ cycleNo }} 季</em></span>
-      <span class="rival-remaining" data-testid="rival-remaining">还差 <b>{{ view.remaining }}</b> 个对手进决赛</span>
+      <span class="rival-remaining" data-testid="rival-remaining">还差 <b>{{ view.remaining }}</b> 个对手 · 进入终局结算</span>
       <div class="rival-head-right">
         <span class="rival-defeated" data-testid="rival-defeated">已击败 {{ view.defeated }} / {{ view.total }}</span>
         <div
@@ -65,7 +75,7 @@ function seatTotal(seat: RivalSeatView): number {
         :key="seat.name"
         class="rival-seat"
         data-testid="rival-seat"
-        :title="`${seat.name}：桌上余额 ${Math.max(0, Math.round(Number(seat.balance) || 0))} 元 · 存入 ${seat.banked ?? 0} 元 · 总资产 ${seatTotal(seat)} 元`"
+        :title="`${seat.name}：桌上余额 ${Math.max(0, Math.round(Number(seat.balance) || 0))} 元 · 存入 ${seat.banked ?? 0} 元 · 总资产 ${seatTotal(seat)} 元 · 出场 ${seat.rounds ?? 0} 局 · 场均净收益 ${seatAverageText(seat)} 元/局`"
       >
         <span class="rival-seat-main">
           <img v-if="seat.avatar" class="rival-avatar" :src="seat.avatar" alt="" aria-hidden="true">
@@ -74,7 +84,7 @@ function seatTotal(seat: RivalSeatView): number {
             <strong :class="{ broke: seat.balance < 1 }">{{ seat.balance < 1 ? '已破产' : `${seat.balance} 元` }}</strong>
           </span>
         </span>
-        <em class="rival-record" data-testid="rival-seat-record">存入 {{ seat.banked ?? 0 }} 元 · 总资产 {{ seatTotal(seat) }}</em>
+        <em class="rival-record" data-testid="rival-seat-record">场均 {{ seatAverageText(seat) }} 元/局 · 出场 {{ seat.rounds ?? 0 }} 局</em>
       </li>
     </ul>
     <p v-else-if="!hasWall" class="rival-empty">还没开局 · 本轮 {{ view.total }} 位对手从温和到凶悍依次上场，每人带 {{ aiBalance }} 元</p>
@@ -95,7 +105,7 @@ function seatTotal(seat: RivalSeatView): number {
 
     <div class="rival-foot">
       <p class="rival-tip rival-tip-lead">{{ view.total }} 位对手从温和到凶悍依次上场</p>
-      <p class="rival-tip">换人时高于 {{ aiBalance }} 存入 · 低于用存入补足 · 最后按总资产排名</p>
+      <p class="rival-tip">换人时高于 {{ aiBalance }} 存入 · 低于用存入补足 · 最后按场均净收益排名</p>
     </div>
   </section>
 </template>
@@ -260,8 +270,8 @@ function seatTotal(seat: RivalSeatView): number {
 }
 
 .rival-wall {
-  display: grid;
-  grid-template-columns: repeat(12, minmax(0, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: 10px 4px;
   margin: 11px 0 0;
   padding: 0;
@@ -269,6 +279,7 @@ function seatTotal(seat: RivalSeatView): number {
 }
 .rival-wall-item {
   display: flex;
+  flex: 1 1 calc(100% / 12 - 4px);
   flex-direction: column;
   align-items: center;
   gap: 5px;
@@ -320,7 +331,8 @@ function seatTotal(seat: RivalSeatView): number {
 
 /* 中屏：头像墙改 6 列两行，头行换行排布 */
 @container game (max-width: 900px) {
-  .rival-wall { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px 6px; }
+  .rival-wall { gap: 12px 6px; }
+  .rival-wall-item { flex-basis: calc(100% / 6 - 6px); }
   .rival-wall-item img { width: 46px; height: 46px; }
 }
 
@@ -329,7 +341,8 @@ function seatTotal(seat: RivalSeatView): number {
   .rival-head { flex-wrap: wrap; gap: 6px 10px; }
   .rival-head-right { width: 100%; margin-left: 0; }
   .rival-bar { flex: 1 1 auto; width: auto; }
-  .rival-wall { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 4px; }
+  .rival-wall { gap: 10px 4px; }
+  .rival-wall-item { flex-basis: calc(100% / 4 - 4px); }
   .rival-wall-item img { width: 42px; height: 42px; }
   .rival-wall-item small { font-size: 10.5px; }
   .rival-seats { grid-template-columns: minmax(0, 1fr); }
@@ -354,8 +367,8 @@ function seatTotal(seat: RivalSeatView): number {
   .rival-seat-copy strong { font-size: 10px; }
   .rival-record { display: none; }
   .rival-empty { margin: 0; padding: 4px 8px; font-size: 9px; line-height: 1.3; }
-  .rival-wall { grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 4px 2px; margin-top: 0; }
-  .rival-wall-item { gap: 2px; }
+  .rival-wall { gap: 4px 2px; margin-top: 0; }
+  .rival-wall-item { flex-basis: calc(100% / 12 - 2px); gap: 2px; }
   .rival-wall-item img { width: 26px; height: 26px; box-shadow: none; }
   .rival-wall-item small { font-size: 8.5px; }
   .rival-foot { display: none; }

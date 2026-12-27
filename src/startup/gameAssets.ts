@@ -2,6 +2,8 @@ export interface GameAsset {
   path: string
   size: number
   revision: string
+  /** 非启动必需资源（如 AI 声线）：不阻塞进入大厅，进大厅后由 preloadDeferred 在后台下载进缓存。 */
+  deferred?: boolean
 }
 
 export interface AssetProgress {
@@ -91,36 +93,56 @@ async function readAsset(asset: GameAsset, url: string, reload: boolean, report:
   }
 }
 
-export function createGamePreloader(assets: GameAsset[], report: (progress: AssetProgress) => void) {
-  const totalBytes = assets.reduce((sum, asset) => sum + asset.size, 0)
+export interface GamePreloader {
+  /** 下载启动必需资源（非 deferred）并报告进度；完成时进度为 complete。 */
+  preload(): Promise<void>
+  /** 进入大厅后后台下载 deferred 资源（失败只告警不抛出），完成后幂等；有失败项时下次调用只补拉未就绪项。 */
+  preloadDeferred(): Promise<void>
+}
+
+export function createGamePreloader(assets: GameAsset[], report: (progress: AssetProgress) => void): GamePreloader {
+  const eagerAssets = assets.filter(asset => !asset.deferred)
+  const deferredAssets = assets.filter(asset => asset.deferred)
+  // 启动进度只统计必需资源：语音等 deferred 资源不计入 totalBytes，避免拖住进度条。
+  const totalBytes = eagerAssets.reduce((sum, asset) => sum + asset.size, 0)
   const ready = new Set<string>()
+  let eagerReady = 0
   let readyBytes = 0
   let cache: Cache | undefined
   let stored = new Map<string, Request>()
-  let initialized = false
-  const notify = () => report({ readyBytes, totalBytes, complete: ready.size === assets.length })
+  let initTask: Promise<void> | undefined
+  let deferredTask: Promise<void> | undefined
+  const notify = () => report({ readyBytes, totalBytes, complete: eagerReady === eagerAssets.length })
 
-  return async function preload() {
-    if (!initialized) {
-      cache = await openGameCache()
-      try {
-        if (cache) stored = new Map((await cache.keys()).map(key => [key.url, key]))
-      } catch { cache = undefined }
-      const stale: Request[] = []
-      for (const asset of assets) {
-        const key = stored.get(new URL(asset.path, base).href)
-        if (key?.headers.get(revisionHeader) === asset.revision) {
-          ready.add(asset.path)
-          readyBytes += asset.size
-        } else if (key) stale.push(key)
-      }
-      // Drop changed bytes before downloading so even a subsequent quota failure
-      // cannot leave the worker serving an older response for the same public URL.
-      if (cache) await Promise.all(stale.map(key => cache.delete(key)))
-      initialized = true
+  /** 标记资源就绪；缓存命中时计入进度字节，下载途中的字节由 credit 逐块计入，避免重复。 */
+  function markReady(asset: GameAsset, countBytes = false) {
+    if (ready.has(asset.path)) return
+    ready.add(asset.path)
+    if (!asset.deferred) {
+      eagerReady += 1
+      if (countBytes) readyBytes += asset.size
     }
-    notify()
-    const pending = assets.filter(asset => !ready.has(asset.path))
+  }
+
+  async function initialize() {
+    cache = await openGameCache()
+    try {
+      if (cache) stored = new Map((await cache.keys()).map(key => [key.url, key]))
+    } catch { cache = undefined }
+    const stale: Request[] = []
+    for (const asset of assets) {
+      const key = stored.get(new URL(asset.path, base).href)
+      if (key?.headers.get(revisionHeader) === asset.revision) {
+        markReady(asset, true)
+      } else if (key) stale.push(key)
+    }
+    // Drop changed bytes before downloading so even a subsequent quota failure
+    // cannot leave the worker serving an older response for the same public URL.
+    if (cache) await Promise.all(stale.map(key => cache.delete(key)))
+  }
+
+  async function download(group: GameAsset[], tolerateFailure: boolean) {
+    const pending = group.filter(asset => !ready.has(asset.path))
     let next = 0
     let failure: Error | undefined
     async function loadNext() {
@@ -129,6 +151,7 @@ export function createGamePreloader(assets: GameAsset[], report: (progress: Asse
         const url = new URL(asset.path, base).href
         let credited = 0
         const credit = (size: number) => {
+          if (asset.deferred) return
           readyBytes += size - credited
           credited = size
           notify()
@@ -141,13 +164,14 @@ export function createGamePreloader(assets: GameAsset[], report: (progress: Asse
               try { await cache.put(key, new Response(blob)) }
               catch { cache = undefined } // Storage quota or private mode; bytes are already fetched.
             }
-            ready.add(asset.path)
-            notify()
+            markReady(asset)
+            if (!asset.deferred) notify()
             break
           } catch (error) {
             credit(0)
             if (attempt === 1) {
               console.warn('游戏资源加载失败', asset.path, error)
+              if (tolerateFailure) continue
               failure ??= new Error(asset.path)
             }
           }
@@ -156,10 +180,42 @@ export function createGamePreloader(assets: GameAsset[], report: (progress: Asse
     }
     await Promise.all(Array.from({ length: Math.min(6, pending.length) }, loadNext))
     if (failure) throw failure
-    if (cache && stored.size) {
-      const current = new Set(assets.map(asset => new URL(asset.path, base).href))
-      const obsolete = [...stored.keys()].filter(url => !current.has(url))
-      if (obsolete.length) navigator.serviceWorker.controller?.postMessage({ type: 'prune-game-assets', obsolete })
-    }
   }
+
+  async function pruneObsolete() {
+    if (!cache || !stored.size) return
+    const current = new Set(assets.map(asset => new URL(asset.path, base).href))
+    const obsolete = [...stored.keys()].filter(url => !current.has(url))
+    if (obsolete.length) navigator.serviceWorker.controller?.postMessage({ type: 'prune-game-assets', obsolete })
+  }
+
+  async function preload() {
+    initTask ??= initialize()
+    await initTask
+    notify()
+    await download(eagerAssets, false)
+    // 没有后台资源时立即清理；有 deferred 时留到 preloadDeferred 末尾，避免旧语音在后台下载完成前被删掉。
+    if (!deferredAssets.length) await pruneObsolete()
+  }
+
+  function preloadDeferred(): Promise<void> {
+    if (deferredTask) return deferredTask
+    const task = (async () => {
+      try {
+        initTask ??= initialize()
+        await initTask
+        await download(deferredAssets, true)
+      } catch (error) {
+        console.warn('后台语音资源加载失败', error)
+      } finally {
+        await pruneObsolete().catch(() => {})
+      }
+      // 有资源没成功（离线 / 超时）：释放任务占位，下次调用（回网或延迟重试）只补下载剩余项。
+      if (deferredAssets.some(asset => !ready.has(asset.path))) deferredTask = undefined
+    })()
+    deferredTask = task
+    return task
+  }
+
+  return { preload, preloadDeferred }
 }

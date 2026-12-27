@@ -3,20 +3,17 @@
 // 设计目标：让内置 AI 更积极、更贴近真人打法，且全部计算都能在 Web Worker 里按
 // 可克隆数据（对手牌河/副露、自己的牌河、墙余）完成：
 //   1. 进攻：按向听/进张（含二向听以内的有效进张）+ 形状价值选弃牌；
-//   2. 牌值：推精的德国 ×2 且 +5 底注并入基数、博精 4/2 倍率，折算进候选分；
+//   2. 牌值：推精的德国 ×2 且牌型得分算完后 +5 底注、再乘博精 4/2 倍率；
+//      按 300 元封顶估算实际胡牌收入（封顶后继续博精不再增值），不再无上限奖励刷倍数；
 //   3. 弃精转德国：手牌有精当万能牌不能胡，只要打掉精后仍听牌/一向听，
 //      就主动弃精去吃博精倍率 / 转成无精或精还原的合法胡牌；
 //   4. 防守：按对手副露数、牌河长度、墙余估威胁，按牌型（中张/幺九/字牌）、已见张数、
 //      对手现物与染手迹象估放炮危险；自己离听牌越远、越到残局越保守，已听牌则只做微调；
-//   5. 番型：七对/十三烂/七星/十三幺的潜力按各自倍数加权，鼓励朝高番做牌。
+//   5. 番型：七对（4 番）/十三烂（2 番）/七星（4 番）的潜力按各自倍数加权，鼓励朝高番做牌。
 import type { Meld, TileType } from '../../core/contracts/types'
 import { HONORS } from '../../core/rules/tiles'
 import type { HandProgress } from '../../shared/ai/handProgress'
-
-const THIRTEEN_ORPHAN_TERMINALS: TileType[] = [
-  'm1', 'm9', 'p1', 'p9', 's1', 's9',
-  'east', 'south', 'west', 'north', 'red', 'green', 'white',
-]
+import { winCapAmount } from '../../core/local/tableMoney'
 
 /** 十三烂/七星十三烂潜力：缺陷越少、字牌越齐、精牌越多越接近。 */
 export function shiSanLanPotential(hand: readonly TileType[], jokers: readonly TileType[]) {
@@ -39,19 +36,6 @@ export function shiSanLanPotential(hand: readonly TileType[], jokers: readonly T
   const defectsAfterJokers = Math.max(0, defects - jokersAfterHonors)
   if (defectsAfterJokers > 3) return 0
   return (4 - defectsAfterJokers) * 4 + honorsHeld + jokerCount
-}
-
-/** 十三幺潜力：13 种幺九/字牌持有进度 + 精牌可替补 + 对子可成。 */
-export function thirteenOrphansPotential(hand: readonly TileType[], jokers: readonly TileType[]) {
-  const jokerSet = new Set(jokers)
-  const natural = hand.filter((tile) => !jokerSet.has(tile))
-  const heldKinds = THIRTEEN_ORPHAN_TERMINALS.filter((tile) => natural.includes(tile)).length
-  const jokerCount = hand.length - natural.length
-  const kindsAfterJokers = heldKinds + jokerCount
-  if (kindsAfterJokers < 10) return 0
-  const hasPair = THIRTEEN_ORPHAN_TERMINALS.some((tile) => countTile(natural, tile) >= 2)
-  const pairScore = hasPair || jokerCount >= 2 ? 8 : 0
-  return (kindsAfterJokers - 10) * 3 + pairScore
 }
 
 /** 七对子潜力：已有对子数 + 精牌可补单张成对。 */
@@ -199,7 +183,7 @@ export function dangerWeight(ready: boolean, shanten: number, wallCount?: number
 }
 
 export interface PatternInfo {
-  /** 旧口径特殊牌型潜力（十三烂/七星、十三幺、七对，取最高）。 */
+  /** 特殊牌型潜力（十三烂/七星、七对，取最高）。 */
   specialScore: number
   /** 按各牌型倍数加权后的价值分（加进候选分）。 */
   weightedBonus: number
@@ -215,14 +199,49 @@ export function patternPotentialInfo(
   const wildcards = [...new Set<TileType>([...jokers, 'white'])]
   const seven = sevenPairsPotential(hand, wildcards)
   const shan = shiSanLanPotential(hand, wildcards)
-  const orphans = thirteenOrphansPotential(hand, wildcards)
-  const specialScore = Math.max(seven, shan, orphans)
-  // 推精：十三幺 8 番、七星 4 番、十三烂/七对 ×2。
-  const weighted = Math.max(seven * 2, shan * 2, orphans * 8)
+  const specialScore = Math.max(seven, shan)
+  // 推精：七对 4 番、七星 4 番、十三烂 2 番（吉安麻将不设十三幺）。
+  const weighted = Math.max(seven * 4, shan * 2)
   return { specialScore, weightedBonus: weighted * 0.9 }
 }
 
-/** 推精牌值加成：德国、博精、特殊牌型倍数。 */
+/** 牌河里的精牌倍率：打出的正精每张 ×4、副精每张 ×2 连乘。 */
+export function boJingMultiplierFromRiver(
+  selfDiscards: readonly TileType[],
+  jokers: readonly TileType[],
+): number {
+  const main = jokers[0]
+  const vice = jokers[1]
+  let multiplier = 1
+  for (const tile of selfDiscards) {
+    if (main && tile === main) multiplier *= 4
+    else if (vice && tile === vice) multiplier *= 2
+  }
+  return multiplier
+}
+
+/** 德国 +5 底注，1 底注 = 1 元（1 元场）。 */
+const DEUTSCH_BONUS_UNITS = 5
+/** 把封顶后的胡牌收入（元）折算到 AI 候选分：与向听/进张分同量纲，避免刷倍数压过听牌质量。 */
+const CAPPED_WIN_VALUE_SCALE = 0.5
+
+/**
+ * 按当前 300 元封顶规则估算一手牌的大致胡牌收入（元）。
+ * 以 1 番底子、非庄自摸拆分估算：庄家付 4H、两闲各付 2H，三家各自封顶 300 元；
+ * 德国时 H 再 ×2 且每家固定 +5 底注 × 博精倍数。封顶后继续涨倍数收入不再增加。
+ */
+export function estimatedCappedWinYuan(multiplier: number, deutsch: boolean, baseFan = 1): number {
+  const cap = winCapAmount()
+  if (!Number.isFinite(cap) || cap <= 0) return 0
+  const mult = Math.max(1, Math.floor(multiplier))
+  const hYuan = baseFan * mult * (deutsch ? 2 : 1)
+  const bonusPerPayer = deutsch ? DEUTSCH_BONUS_UNITS * mult : 0
+  const dealerPays = Math.min(cap, 4 * hYuan + bonusPerPayer)
+  const nonDealerPays = Math.min(cap, 2 * hYuan + bonusPerPayer)
+  return dealerPays + nonDealerPays * 2
+}
+
+/** 推精牌值加成：德国、博精（封顶感知）、特殊牌型倍数。 */
 export function handValueBonus(input: {
   hand: readonly TileType[]
   jokers: readonly TileType[]
@@ -232,14 +251,11 @@ export function handValueBonus(input: {
   const { hand, jokers, selfDiscards = [], weightedPatternBonus = 0 } = input
   let bonus = weightedPatternBonus
   const jokersInHand = hand.filter((tile) => jokers.includes(tile)).length
-  const main = jokers[0]
-  const vice = jokers[1]
-  const mainCount = main ? selfDiscards.filter((tile) => tile === main).length : 0
-  const viceCount = vice ? selfDiscards.filter((tile) => tile === vice).length : 0
-  const multiplier = (4 ** mainCount) * (2 ** viceCount)
-  bonus += Math.min(180, (multiplier - 1) * 16)
-  if (jokersInHand === 0) bonus += 24 // 德国 ×2 且 +5 底注并入基数
-  else if (multiplier === 1) bonus -= 10 // 带精（未还原）：手牌有精当万能牌时不能胡
+  const multiplier = Math.max(1, boJingMultiplierFromRiver(selfDiscards, jokers))
+  const deutsch = jokersInHand === 0
+  bonus += estimatedCappedWinYuan(multiplier, deutsch) * CAPPED_WIN_VALUE_SCALE
+  // 没有博精时点炮/抢杠一律不能胡；有一张精在牌河后解锁点炮，给一个小幅加成（再多也只按封顶收入计）。
+  if (multiplier > 1 && deutsch) bonus += 8
   return bonus
 }
 

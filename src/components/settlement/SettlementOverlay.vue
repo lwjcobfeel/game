@@ -36,6 +36,12 @@ interface Props {
   restartBalance?: number
   /** 破产后「重新开始」会重开/降级到哪个赛区（赛区闯关提示）。 */
   brokeHint?: string
+  /** 单机金额模式：已破产但总资产 ≥ 起始资金，可花起始资金重新入场（由玩家手动选择）。 */
+  reentryAvailable?: boolean
+  /** 重新入场前的总资产（存入 + 结算后余额，负余额照扣，元）。 */
+  reentryTotal?: number
+  /** 重新入场后的剩余存入（元）：总资产 − 起始资金。 */
+  reentryBankedAfter?: number
   /** 单机金额模式的结算提示（如三家 AI 重新洗牌、通关一次）。 */
   settlementNotice?: string
 }
@@ -45,6 +51,8 @@ const emit = defineEmits<{
   'update:resultVisible': [value: boolean]
   nextRound: []
   returnToLobby: []
+  reenter: []
+  abandonReentry: []
 }>()
 
 /** 破产后回大厅「重新开始」可恢复的金额（本轮起始资金；没传时按默认底注算）。 */
@@ -283,13 +291,23 @@ const relativeSeat = computed<0 | 1 | 2 | 3>(() => {
           </div>
         </div>
         <div class="round-rankings">
-          <article v-for="entry in roundResult.scoreChanges" :key="entry.playerIndex" :class="{ winner: entry.playerIndex === roundResult.winnerIndex }">
+          <article
+            v-for="(entry, entryIndex) in roundResult.scoreChanges"
+            :key="entry.playerIndex"
+            :class="{ winner: entry.playerIndex === roundResult.winnerIndex, 'is-capped': roundResult.winCappedPlayerIndexes?.includes(entry.playerIndex) }"
+          >
             <strong class="rank-number">{{ entry.rank }}<small>位</small></strong>
             <img :src="displayedAvatar(entry)" :alt="`${entry.name}头像`" @error="onAvatarError(entry)" />
             <span class="player-line">
-              {{ entry.name }}
+              <span class="player-name">{{ entry.name }}</span>
               <i v-if="entry.playerIndex === settledDealer" class="mark dealer">庄</i>
               <i v-if="roundResult.draw && roundResult.tenpai?.includes(entry.playerIndex)" class="mark tenpai">听</i>
+              <i
+                v-if="roundResult.winCappedPlayerIndexes?.includes(entry.playerIndex)"
+                class="capped-stamp"
+                :style="{ '--stamp-delay': `${240 + entryIndex * 85}ms` }"
+                title="胡牌应付超过封顶，按每家最多出 300 元结算"
+              >爆</i>
             </span>
             <em :class="{ positive: entry.delta > 0, negative: entry.delta < 0 }">{{ entry.delta > 0 ? '+' : '' }}{{ entry.delta }}{{ moneyMode ? ' 元' : '' }}</em>
             <b>{{ entry.score }}{{ moneyMode ? ' 元' : '' }}</b>
@@ -302,12 +320,21 @@ const relativeSeat = computed<0 | 1 | 2 | 3>(() => {
             </span>
           </article>
         </div>
-        <p v-if="localBroke" class="settlement-broke" role="status" data-testid="settlement-broke">{{ brokeHint || `余额不足 1 元，已破产。回大厅点「重新开始」可恢复 ${restartAmount} 元。` }}</p>
+        <p v-if="localBroke" class="settlement-broke" role="status" data-testid="settlement-broke">
+          <template v-if="reentryAvailable">
+            余额不足 1 元，已破产。当前总资产 {{ reentryTotal }} 元 ≥ {{ restartAmount }} 元：可消耗 {{ restartAmount }} 元重新入场（余额 {{ restartAmount }} 元，剩余存入 {{ reentryBankedAfter }} 元）；放弃则判定淘汰，按现行破产规则处理（吉安强制重开 / 其余赛区降一级，新赛季按 {{ restartAmount }} 元重新发放，存入清零）。
+          </template>
+          <template v-else>{{ brokeHint || `余额不足 1 元，已破产。回大厅点「重新开始」可恢复 ${restartAmount} 元。` }}</template>
+        </p>
         <p v-else-if="settlementNotice" class="settlement-notice" role="status" data-testid="settlement-notice">{{ settlementNotice }}</p>
         <div class="settlement-footer">
-          <div class="result-actions">
+          <div class="result-actions" :class="{ 'reentry-actions': localBroke && reentryAvailable }">
             <button class="secondary" @click="$emit('update:resultVisible', false)">查看牌桌</button>
-            <button v-if="localBroke" data-testid="settlement-back-lobby" @click="$emit('returnToLobby')">返回大厅</button>
+            <template v-if="localBroke && reentryAvailable">
+              <button class="secondary" data-testid="settlement-abandon-reentry" @click="$emit('abandonReentry')">放弃并淘汰</button>
+              <button data-testid="settlement-reenter" @click="$emit('reenter')">消耗 {{ restartAmount }} 元重新入场</button>
+            </template>
+            <button v-else-if="localBroke" data-testid="settlement-back-lobby" @click="$emit('returnToLobby')">返回大厅</button>
             <template v-else>
               <!-- 单机打完一局可直接退出回大厅；未打完的进度已存好，大厅点「开始游戏」会直接继续上次对局。 -->
               <button
@@ -392,6 +419,7 @@ const relativeSeat = computed<0 | 1 | 2 | 3>(() => {
   color: #ffb896;
   font-weight: 700;
 }
+.result-actions.reentry-actions { flex-wrap: wrap; }
 .settlement-notice {
   border: 1px solid rgba(121, 201, 150, .55);
   background: rgba(20, 72, 48, .45);

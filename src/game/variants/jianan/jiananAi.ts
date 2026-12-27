@@ -6,7 +6,8 @@
 //   牌值（德国/博精/番型倍数）+ 主动弃精转德国 + 对手威胁与放炮危险（见 aiRead.ts）。
 import type { Meld, TileType } from '../../core/contracts/types'
 import { removeMatches } from '../../core/rules/actions'
-import { canPeng, matchingCount, waitingTiles, type ChiMeld, JIANAN_RULESET } from './jiananRules'
+import { canPeng, computeBoJing, evaluateBasePattern, matchingCount, tuijingPatternOptions, waitingTiles, type ChiMeld, JIANAN_RULESET } from './jiananRules'
+import { winCapAmount } from '../../core/local/tableMoney'
 import type { RuleSet } from '../../core/rules/ruleset'
 import { hasReadyDiscard, projectKongBloom } from './kongProjection'
 import { compareHandProgress, evaluateHandProgress, handShanten, type HandProgress } from '../../shared/ai/handProgress'
@@ -22,7 +23,6 @@ import {
   shapeValue,
   sevenPairsPotential,
   shiSanLanPotential,
-  thirteenOrphansPotential,
   type OpponentView,
   type ReadContext,
 } from './aiRead'
@@ -107,6 +107,8 @@ export interface JiananTurnView {
   jokerSubstitutes?: TileType[]
   /** 自己本局的牌河（博精倍数与 AI 读牌用）。 */
   selfDiscards?: TileType[]
+  /** 推精带精自摸放行：按自摸结算至少一家输家被封顶 300 元（回合层预计算）。 */
+  jokerSelfDrawCap?: boolean
   ruleset?: RuleSet
   /** 刚吃/碰完（未摸牌）的回合：手牌只是 3n+2 的“待弃”形，不能直接宣告自摸胡。 */
   skipDraw?: boolean
@@ -119,6 +121,8 @@ export interface JiananTurnView {
 export interface JiananClaimView {
   hand: TileType[]
   exposedMelds: number
+  /** 自己的副露（推精大七对/德国判定需要区分刻子杠与吃）。 */
+  melds?: Meld[]
   tile: TileType
   from: number
   /** 手牌中是否已有 3 张可直杠（由回合层预计算） */
@@ -148,6 +152,44 @@ export interface JiananClaimView {
 function personaMode(view: { ruleset?: RuleSet }): boolean {
   const id = (view.ruleset ?? JIANAN_RULESET).id
   return id === 'jianan-legacy'
+}
+
+/** 副露里的刻子/杠数量（推精大七对：有副露时须全为刻子/杠，吃、风杠不算）。 */
+function exposedTripletCount(melds: readonly Meld[] | undefined): number {
+  return (melds ?? []).filter((meld) => (
+    meld.type !== 'chi' && meld.type !== 'flower' && !meld.windKong
+  )).length
+}
+
+/**
+ * 带精自摸能否靠「封顶放行」成为合法胡牌：按带精（非德国）自摸结算，至少一家输家
+ * 原本应付超过 300 元封顶。自摸时至少有一家付 4H（闲家自摸庄家付 4H，庄家自摸三闲各付 4H），
+ * H（元）= 牌型番数 × 杠上开花 2 × 博精倍数（1 元场 1 底注 = 1 元，带精非德国不加 +5），
+ * 因此判定条件为 4 × 牌型番数 × 杠上开花 2 × 博精倍数 > 300。
+ */
+export function jokerWaitBreaksCap(
+  hand: readonly TileType[],
+  tile: TileType,
+  exposedMeldCount: number,
+  jokers: readonly TileType[],
+  selfDiscards: readonly TileType[],
+  exposedTripletMeldCount: number,
+  kongBloom = false,
+): boolean {
+  const multiplier = computeBoJing(selfDiscards, jokers).multiplier
+  if (multiplier <= 1) return false
+  const cap = winCapAmount()
+  if (!Number.isFinite(cap) || cap <= 0) return false
+  const base = evaluateBasePattern(
+    [...hand, tile],
+    exposedMeldCount,
+    [...jokers],
+    [],
+    [],
+    tuijingPatternOptions(exposedTripletMeldCount),
+  )
+  if (!base) return false
+  return 4 * base.fan * (kongBloom ? 2 : 1) * multiplier > cap
 }
 
 /** 当前手牌的最佳听口张数（弃一张非精后听口最多者）；>0 即已听牌。 */
@@ -200,7 +242,8 @@ export function decideTurn(view: JiananTurnView, random: () => number = Math.ran
     jokerSubstitutes,
     exposedTripletMeldCount,
   })) {
-    const eligibleWin = canTuiJingSelfDrawWin(view.hand, view.exposedMelds, view.jokers, view.selfDiscards ?? [])
+    const eligibleWin = canTuiJingSelfDrawWin(view.hand, view.exposedMelds, view.jokers, view.selfDiscards ?? [], exposedTripletMeldCount)
+      || Boolean(view.jokerSelfDrawCap)
     if (eligibleWin) return { kind: 'win' }
     // 推精：手牌有精当万能牌用（非精还原）时不能胡；先把一张精打出去，几张精里优先打「打完后听口最多」的那张。
     const jokerIndexes = view.hand
@@ -253,7 +296,11 @@ export function decideTurn(view: JiananTurnView, random: () => number = Math.ran
       selfDiscards: view.selfDiscards,
       opponents: view.opponents,
       jokerSubstitutes,
+      exposedTripletMeldCount,
+      kongBloom: view.kongBloom,
       style: view.style,
+      // 刚吃/碰完的回合：不把刚拿进来的那种牌原样打回去（例如手上有重复的一张），避免「吃一条打一条」。
+      avoidTile: view.skipDraw ? view.melds[view.melds.length - 1]?.tile : undefined,
     }),
   }
 }
@@ -297,7 +344,7 @@ function shouldTakeAddedKong(view: JiananTurnView): boolean {
 }
 
 /**
- * 暗杠：拟人积极口径——没听牌、或暗杠后仍保持听牌就杠（+6 底分，还多一次杠上开花机会）；
+ * 暗杠：拟人积极口径——没听牌、或暗杠后仍保持听牌就杠（+60 底分，还多一次杠上开花机会）；
  * 正在做七对/十三烂等门清特殊牌型（潜力高）时不拆。
  */
 function shouldTakeConcealedKongPersona(
@@ -332,6 +379,7 @@ export function decideClaim(view: JiananClaimView): JiananClaimAction {
   const rulesetId = ruleset.id
   const persona = personaMode(view)
   const jokerSubstitutes = view.jokerSubstitutes ?? ['white']
+  const exposedTripletMeldCount = exposedTripletCount(view.melds)
 
   if (view.canGang) {
     if (persona) {
@@ -350,6 +398,7 @@ export function decideClaim(view: JiananClaimView): JiananClaimAction {
     visibleTiles: view.visibleTiles,
     wallCount: view.wallCount,
     jokerSubstitutes,
+    exposedTripletMeldCount,
     style: view.style,
   }
   const baseline = currentHandQuality(
@@ -379,6 +428,7 @@ export function decideClaim(view: JiananClaimView): JiananClaimAction {
       view.upperLastDiscard,
       view.wallCount,
       extras,
+      view.tile,
     )
     if (discard) candidates.push({
       action: { kind: 'peng', discardIndex: discard.index },
@@ -399,6 +449,7 @@ export function decideClaim(view: JiananClaimView): JiananClaimAction {
       view.upperLastDiscard,
       view.wallCount,
       extras,
+      view.tile,
     )
     if (discard) candidates.push({ action: { kind: 'chi', meld }, quality: discard.quality })
   }
@@ -467,6 +518,10 @@ interface DiscardExtras {
   visibleTiles?: readonly TileType[]
   wallCount?: number
   jokerSubstitutes?: readonly TileType[]
+  /** 副露里的刻子/杠数量（推精大七对/德国判定）。 */
+  exposedTripletMeldCount?: number
+  /** 是否杠上开花（自摸型额外 ×2，封顶放行估值要算进去）。 */
+  kongBloom?: boolean
   /** 可选：打法风格调参（本机回放统计出的习惯卡换算）；不传则与原来完全一致。 */
   style?: PlayStyleTuning | null
 }
@@ -499,15 +554,25 @@ function effectiveReadyState(
   exposedMeldCount: number,
   rawWaits: readonly TileType[],
   rawShanten: number,
-): { ready: boolean; shanten: number } {
-  if (!rawWaits.length) return { ready: false, shanten: rawShanten }
+  options: { selfDiscards?: readonly TileType[]; exposedTripletMeldCount?: number; kongBloom?: boolean } = {},
+): { ready: boolean; shanten: number; capReady: boolean } {
+  if (!rawWaits.length) return { ready: false, shanten: rawShanten, capReady: false }
   if (rulesetId === 'jianan-legacy') {
+    const exposedTripletMeldCount = options.exposedTripletMeldCount ?? 0
     const hasJoker = hand.some((tile) => jokers.includes(tile))
     if (hasJoker && !rawWaits.some((tile) => (
-      isTuiJingDeutsch([...hand, tile], jokers, exposedMeldCount)
-    ))) return { ready: false, shanten: Math.max(1, rawShanten) }
+      isTuiJingDeutsch([...hand, tile], jokers, exposedMeldCount, exposedTripletMeldCount)
+    ))) {
+      // 新规则：带精自摸若按带精结算已能触发封顶放行，则等这张精/万能听口也算真正听牌，
+      // 不应再把「带精听牌」一律降为向听或主动拆精。
+      if (rawWaits.some((tile) => jokerWaitBreaksCap(
+        hand, tile, exposedMeldCount, jokers, options.selfDiscards ?? [], exposedTripletMeldCount,
+        options.kongBloom ?? false,
+      ))) return { ready: true, shanten: 0, capReady: true }
+      return { ready: false, shanten: Math.max(1, rawShanten), capReady: false }
+    }
   }
-  return { ready: true, shanten: 0 }
+  return { ready: true, shanten: 0, capReady: false }
 }
 
 function currentHandQuality(
@@ -527,8 +592,12 @@ function currentHandQuality(
   const rawWaits = progress.waits
   const effectiveRemaining = rawWaits.reduce((total, tile) => total + remainingCount(tile, visibleTiles), 0)
   const effectiveState = persona
-    ? effectiveReadyState(rulesetId, jokers, hand, exposedMelds, rawWaits, progress.shanten)
-    : { ready: rawWaits.length > 0, shanten: progress.shanten }
+    ? effectiveReadyState(rulesetId, jokers, hand, exposedMelds, rawWaits, progress.shanten, {
+      selfDiscards: extras.selfDiscards,
+      exposedTripletMeldCount: extras.exposedTripletMeldCount,
+      kongBloom: extras.kongBloom,
+    })
+    : { ready: rawWaits.length > 0, shanten: progress.shanten, capReady: false }
   const ready = effectiveState.ready
   const effectiveProgress: HandProgress = { ...progress, shanten: effectiveState.shanten, waits: rawWaits }
   const patternInfo = persona ? patternPotentialInfo(hand, exposedMelds, jokers) : null
@@ -591,11 +660,16 @@ function bestDiscardAfterClaim(
   upperLastDiscard?: TileType,
   wallCount?: number,
   extras: DiscardExtras = {},
+  avoidTile?: TileType,
 ) {
   if (!hand.length) return null
-  const candidates = (extras.persona === true
+  const rawCandidates = extras.persona === true
     ? hand.map((tile, index) => ({ index, tile }))
-    : jiananDiscardCandidates(hand, jokers))
+    : jiananDiscardCandidates(hand, jokers)
+  // 刚吃/碰进来的牌型（claimTile）不再原样打回去：手里有同面重复牌时，优先打别的牌；
+  // 只有整手全是该牌时才允许打出。
+  const preferred = avoidTile ? rawCandidates.filter(({ tile }) => tile !== avoidTile) : rawCandidates
+  const candidates = (preferred.length ? preferred : rawCandidates)
     .map(({ tile, index }) => {
       const afterDiscard = hand.filter((_, candidateIndex) => candidateIndex !== index)
       return {
@@ -660,8 +734,12 @@ function discardQuality(
   const isJokerDiscard = jokers.includes(discarded)
   const selfAfter = isJokerDiscard ? [...(extras.selfDiscards ?? []), discarded] : (extras.selfDiscards ?? [])
   const effectiveState = persona
-    ? effectiveReadyState(rulesetId, jokers, afterDiscard, exposedMelds, waits, progress.shanten)
-    : { ready: waits.length > 0, shanten: progress.shanten }
+    ? effectiveReadyState(rulesetId, jokers, afterDiscard, exposedMelds, waits, progress.shanten, {
+      selfDiscards: selfAfter,
+      exposedTripletMeldCount: extras.exposedTripletMeldCount,
+      kongBloom: extras.kongBloom,
+    })
+    : { ready: waits.length > 0, shanten: progress.shanten, capReady: false }
   const ready = effectiveState.ready
   const effectiveShanten = effectiveState.shanten
   const effectiveProgress: HandProgress = { ...progress, shanten: effectiveShanten, waits }
@@ -681,7 +759,9 @@ function discardQuality(
       selfDiscards: selfAfter,
     }
     const danger = discardDanger(discarded, readContext)
-    const floatBonus = isJokerDiscard
+    // 带精听牌已能靠封顶放行时，手里的精是合法万能牌而非累赘，不再奖励继续弃精刷倍数；
+    // 只有为转成德国（或无精听牌）而弃精时才给「主动弃精」加成。
+    const floatBonus = isJokerDiscard && !effectiveState.capReady
       ? jokerFloatBonus({
         handAfter: afterDiscard, jokers, selfDiscardsAfter: selfAfter,
         postShanten: effectiveShanten, postReady: ready,
@@ -736,13 +816,12 @@ function remainingCount(tile: TileType, visibleTiles: TileType[]) {
   return Math.max(0, 4 - matchingCount(visibleTiles, tile))
 }
 
-/** 特殊牌型潜力：十三烂/七星十三烂、十三幺、七对子，取最高方向。 */
+/** 特殊牌型潜力：十三烂/七星十三烂、七对子，取最高方向。 */
 function specialPatternScore(hand: TileType[], exposedMelds: number, jokers: TileType[]) {
   if (exposedMelds > 0) return -20
   const effectiveJokers = [...wildcardSet(jokers)]
   return Math.max(
     shiSanLanPotential(hand, effectiveJokers),
-    thirteenOrphansPotential(hand, effectiveJokers),
     sevenPairsPotential(hand, effectiveJokers),
   )
 }
@@ -784,7 +863,12 @@ interface DiscardOptions {
   selfDiscards?: readonly TileType[]
   opponents?: readonly OpponentView[]
   jokerSubstitutes?: readonly TileType[]
+  exposedTripletMeldCount?: number
+  /** 是否杠上开花（封顶放行估值算上 ×2）。 */
+  kongBloom?: boolean
   style?: PlayStyleTuning | null
+  /** 刚吃/碰进来的牌：尽量不原样打出（避免「吃一条打一条」的观感）。 */
+  avoidTile?: TileType
 }
 
 export function chooseDiscardIndex(
@@ -803,12 +887,19 @@ export function chooseDiscardIndex(
     visibleTiles: options.visibleTiles,
     wallCount: options.wallCount,
     jokerSubstitutes: options.jokerSubstitutes,
+    exposedTripletMeldCount: options.exposedTripletMeldCount,
+    kongBloom: options.kongBloom,
     style: options.style,
   }
   // 拟人积极模式把精牌也放进候选：手牌有精当万能牌不能胡，打完精仍保持听牌/一向听就主动弃精转德国或吃博精倍率。
-  const candidates = persona
+  const rawCandidates = persona
     ? hand.map((tile, index) => ({ index, tile }))
     : jiananDiscardCandidates(hand, jokers)
+  // 刚吃/碰完：不把刚拿进来的那种牌原样打回（例如手上有重复的一张），除非手牌只剩该牌。
+  const preferred = options.avoidTile
+    ? rawCandidates.filter(({ tile }) => tile !== options.avoidTile)
+    : rawCandidates
+  const candidates = preferred.length ? preferred : rawCandidates
   const preliminary = candidates.map(({ tile, index }) => {
     const score = discardShapeScore(hand, tile) + random()
     const quality = options.exposedMelds == null

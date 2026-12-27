@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import type { TileType } from '../../core/contracts/types'
-import { chooseDiscardIndex, chooseFallbackDiscardIndex, jiananDiscardCandidates, decideClaim, decideRobKong, decideTurn } from './jiananAi'
+import { chooseDiscardIndex, chooseFallbackDiscardIndex, jiananDiscardCandidates, decideClaim, decideRobKong, decideTurn, jokerWaitBreaksCap } from './jiananAi'
 import type { JiananClaimView, JiananTurnView } from './jiananAi'
-import { canChi, waitingTiles, type ChiMeld } from './jiananRules'
+import { canChi, JIANAN_RULESET, waitingTiles, type ChiMeld } from './jiananRules'
+import { jokerSelfDrawHitsCap } from './tuijingRules'
 
 const JOKERS: TileType[] = ['white', 'red']
 
@@ -166,6 +167,42 @@ describe('吉安麻将 AI 吃碰杠决策', () => {
       hand, tile: 'm6', chiOptions, visibleTiles: hand, publicTiles: ['m6'],
     }))).toEqual({ kind: 'pass' })
   })
+  it('手牌里有与弃牌同面的牌时，吃完不会原样打回（风牌吃）', () => {
+    const noJokers: TileType[] = []
+    const hand: TileType[] = ['s3', 'm5', 'p4', 'm1', 's2', 'south', 'north', 'p3', 's2', 'm5', 'm8', 'm5', 'east']
+    const chiOptions = canChi(hand, 'east', noJokers)
+    expect(chiOptions.length).toBeGreaterThan(0)
+    const decision = decideClaim(claimView({
+      hand, tile: 'east', chiOptions, jokers: noJokers, visibleTiles: hand, publicTiles: ['east'],
+    }))
+    if (decision.kind !== 'chi') return
+    // 复现执行链路：performChi 拿掉吃牌所需的同伴牌后，由 decideTurn 选弃牌
+    const after = [...hand]
+    decision.meld.tiles.forEach((meldTile) => {
+      if (meldTile === 'east') return
+      after.splice(after.indexOf(meldTile), 1)
+    })
+    const turn = decideTurn({
+      hand: after,
+      melds: [{ type: 'chi', tile: 'east', from: 1, tiles: decision.meld.tiles }],
+      exposedMelds: 1,
+      kongBloom: false,
+      jokers: noJokers,
+      skipDraw: true,
+      visibleTiles: hand,
+      publicTiles: ['east'],
+    }, () => 0)
+    expect(turn.kind).toBe('discard')
+    if (turn.kind === 'discard') expect(after[turn.handIndex]).not.toBe('east')
+  })
+
+  it('吃完优先打别的牌，只有整手全是刚吃的牌时才兜底打出', () => {
+    const hand: TileType[] = ['east', 'east', 'm1', 'p7']
+    const index = chooseDiscardIndex(hand, [], () => 0, { exposedMelds: 1, avoidTile: 'east' })
+    expect(hand[index]).not.toBe('east')
+    expect(chooseDiscardIndex(['east', 'east'], [], () => 0, { exposedMelds: 1, avoidTile: 'east' })).toBe(0)
+  })
+
   it('手牌已听牌且吃六万只能换出同面牌时不硬吃', () => {
     const hand: TileType[] = ['m6', 'm4', 'm5', 's1', 'west', 'p7', 'east', 's7', 's1', 's8', 'p9', 's6', 'p8']
     const chiOptions = canChi(hand, 'm6', JOKERS)
@@ -250,8 +287,8 @@ describe('吉安麻将 AI 杠决策评估', () => {
 })
 
 describe('吉安麻将 AI 特殊牌型潜力', () => {
-  it('持有多种幺九牌时弃牌保留（十三幺方向）', () => {
-    // 13 种幺九 + 孤张 m4：打出 m4 后剩 13 种各 1 张 → 听任意幺九成对（13 张听口），应打 m4。
+  it('持有多种幺九字牌时弃牌保留（七星十三烂方向）', () => {
+    // 7 字 + 6 种幺九 + 孤张 m4：打出 m4 后保留七字与幺九，等一张间隔牌即成七星十三烂，应打 m4。
     const hand: TileType[] = ['m1', 'm9', 'p1', 'p9', 's1', 's9', 'east', 'south', 'west', 'north', 'red', 'green', 'white', 'm4']
     const index = chooseDiscardIndex(hand, [], () => 0, {
       exposedMelds: 0,
@@ -352,5 +389,85 @@ describe('拟人积极 AI：更积极吃碰与高番取舍', () => {
       selfDiscards: [],
     })
     expect(decision).toEqual({ kind: 'pass' })
+  })
+})
+
+describe('新规则：带精自摸封顶与博精封顶感知', () => {
+  // 带 1 张精当万能牌补将的平胡形（非德国）：4 组面子 + east 单张 + 精（当 east）。
+  const baseMelds: TileType[] = ['p1', 'p2', 'p3', 's1', 's2', 's3', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9', 'east']
+
+  it('64 倍（3 张正精）带精胡牌形不能胡，第 4 张正精只能打出变 256 倍；后续按 128 倍封顶放行才会胡', () => {
+    const jokers: TileType[] = ['m2', 'm3']
+    const river64: TileType[] = ['m2', 'm2', 'm2']
+    const handWithFourthMain: TileType[] = [...baseMelds, 'm2']
+    const cap64 = jokerSelfDrawHitsCap({
+      winHand: handWithFourthMain, exposedMeldCount: 0, jokers, jokerSubstitutes: [], discards: river64, isDealer: false,
+    })
+    expect(cap64).toBe(false)
+    const decided64 = decideTurn({
+      hand: handWithFourthMain, melds: [], exposedMelds: 0, kongBloom: false, jokers,
+      jokerSubstitutes: [], selfDiscards: river64, jokerSelfDrawCap: cap64, ruleset: JIANAN_RULESET,
+    }, () => 0)
+    expect(decided64.kind).toBe('discard')
+    if (decided64.kind === 'discard') expect(handWithFourthMain[decided64.handIndex]).toBe('m2')
+
+    // 牌河已有 3 正精 + 1 副精（128 倍）后，同样的带精胡牌形可按封顶放行直接自摸胡。
+    const river128: TileType[] = ['m2', 'm2', 'm2', 'm3']
+    const handWithVice: TileType[] = [...baseMelds, 'm3']
+    const cap128 = jokerSelfDrawHitsCap({
+      winHand: handWithVice, exposedMeldCount: 0, jokers, jokerSubstitutes: [], discards: river128, isDealer: false,
+    })
+    expect(cap128).toBe(true)
+    expect(decideTurn({
+      hand: handWithVice, melds: [], exposedMelds: 0, kongBloom: false, jokers,
+      jokerSubstitutes: [], selfDiscards: river128, jokerSelfDrawCap: cap128, ruleset: JIANAN_RULESET,
+    }, () => 0)).toEqual({ kind: 'win' })
+  })
+
+  it('带精听牌封顶阈值：平胡 4×番数×博精倍数 > 300 才算封顶放行（64 倍不够、128 倍可以）', () => {
+    const jokers: TileType[] = ['m2', 'm3']
+    // 3 组面子 + east 对子 + m7 + 精（当 m7），听 east/m7 双碰；胡牌为 1 番平胡。
+    const hand: TileType[] = ['p1', 'p2', 'p3', 's1', 's2', 's3', 'm4', 'm5', 'm6', 'east', 'east', 'm7', 'm3']
+    expect(jokerWaitBreaksCap(hand, 'east', 0, jokers, ['m2', 'm2', 'm2'], 0)).toBe(false) // 64 倍：4×1×64=256 ≤ 300
+    expect(jokerWaitBreaksCap(hand, 'm7', 0, jokers, ['m2', 'm2', 'm2'], 0)).toBe(false)
+    expect(jokerWaitBreaksCap(hand, 'east', 0, jokers, ['m2', 'm2', 'm2', 'm3'], 0)).toBe(true) // 128 倍：512 > 300
+    expect(jokerWaitBreaksCap(hand, 'east', 0, jokers, ['m2', 'm2', 'm2', 'm3'], 0)).toBe(true)
+    // 杠上开花 ×2 要算进封顶估值：64 倍普通自摸 256 ≤ 300 不放行，杠开 4×1×64×2=512 > 300 放行
+    expect(jokerWaitBreaksCap(hand, 'east', 0, jokers, ['m2', 'm2', 'm2'], 0, false)).toBe(false)
+    expect(jokerWaitBreaksCap(hand, 'east', 0, jokers, ['m2', 'm2', 'm2'], 0, true)).toBe(true)
+  })
+
+  it('带精听牌已能触发封顶放行时不再把精当累赘：保留精、改打无用的孤张', () => {
+    const jokers: TileType[] = ['m2', 'm3']
+    const hand: TileType[] = ['p1', 'p2', 'p3', 's1', 's2', 's3', 'm4', 'm5', 'm6', 'east', 'east', 'm7', 'm3', 'north']
+    const river: TileType[] = ['m2', 'm2', 'm2', 'm3', 'm3']
+    const index = chooseDiscardIndex(hand, jokers, () => 0, {
+      exposedMelds: 0, visibleTiles: hand, publicTiles: [], wallCount: 40,
+      persona: true, rulesetId: 'jianan-legacy', selfDiscards: river, jokerSubstitutes: [], opponents: [],
+    })
+    expect(hand[index]).toBe('north')
+  })
+})
+
+describe('推精带精自摸因封顶放行', () => {
+  // 七星十三烂（4 番）用副精 m3 当万能牌补（带精非德国）。
+  const hand: TileType[] = [
+    'east', 'south', 'west', 'north', 'red', 'green', 'white',
+    'm1', 'm3', 'm7', 'p2', 'p5', 'p8', 's1',
+  ]
+  it('回合层判定可封顶放行时直接选择胡；否则按原规则弃精', () => {
+    const allowed = decideTurn({
+      hand, melds: [], exposedMelds: 0, kongBloom: false,
+      jokers: ['m2', 'm3'], jokerSubstitutes: [], selfDiscards: ['m2', 'm2', 'm3'],
+      ruleset: JIANAN_RULESET, jokerSelfDrawCap: true,
+    })
+    expect(allowed).toEqual({ kind: 'win' })
+
+    const rejected = decideTurn({
+      hand, melds: [], exposedMelds: 0, kongBloom: false,
+      jokers: ['m2', 'm3'], jokerSubstitutes: [], selfDiscards: ['m2'],
+      ruleset: JIANAN_RULESET,
+    })
+    expect(rejected.kind).toBe('discard')
   })
 })

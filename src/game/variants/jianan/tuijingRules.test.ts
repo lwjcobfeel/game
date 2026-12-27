@@ -11,6 +11,7 @@ import {
   isTuiJingDeutsch,
   jingBasePayment,
   jingPaymentPerPayer,
+  jokerSelfDrawHitsCap,
   noteTuiJingPassedHu,
   noteTuiJingPassedPeng,
   resetTuiJingPassState,
@@ -182,7 +183,7 @@ describe('德国', () => {
     expect(isTuiJingDeutsch([...noJokerHand, 'm2'], jokers)).toBe(false)
   })
 
-  it('德国：+5 底注并入基数再乘德国 ×2（平胡 1 + 5 = 6，×2 后 12 倍）', () => {
+  it('德国：牌型得分（平胡 1 × 德国 2 = 2）算完后 +5 底注 = 7 倍', () => {
     // 合法平胡 4 面子 + 1 将，且不含 m2/m3（推精正副精）：m1刻 + m4m5m6 + p4p5p6 + s7s8s9 + east将。
     const hand: TileType[] = [
       'm1', 'm1', 'm1', 'm4', 'm5', 'm6', 'p4', 'p5', 'p6', 's7', 's8', 's9', 'east', 'east',
@@ -190,18 +191,18 @@ describe('德国', () => {
     const normal = scoreFan(hand, 0, ['p1', 'p9'], FLAGS)!
     const deutsch = scoreFan(hand, 0, ['p1', 'p9'], FLAGS, [], [], undefined, true)!
     expect(normal.fan).toBe(1)
-    expect(deutsch.fan).toBe(12)
-    // 基数 = 平胡 1 + 5 底注 = 6，再乘德国 ×2：每家应付基数是普通胡的 12 倍，无单独固定加计。
-    expect(deutsch.settlement.dealerPays).toBe(normal.settlement.dealerPays * 12)
-    expect(deutsch.settlement.nonDealerPays).toBe(normal.settlement.nonDealerPays * 12)
-    expect(deutsch.settlement.total).toBe(normal.settlement.total * 12)
-    expect(deutsch.settlement.bonusPerPayer).toBeUndefined()
-    expect(normal.settlement.bonusPerPayer).toBeUndefined()
+    expect(deutsch.fan).toBe(7)
+    // 牌型得分 = 平胡 1 × 德国 2 = 2 进收付表基数（H=200，庄 400 / 闲 200）；
+    // 算完后 +5 底注 = 500 原始分以 bonusPerPayer 固定加到每家（不再吃德国/庄家/点炮翻倍）。
+    expect(normal.settlement).toEqual({ H: 100, dealerPays: 200, nonDealerPays: 100, total: 500 })
+    expect(deutsch.settlement).toEqual({
+      H: 200, dealerPays: 400, nonDealerPays: 200, total: 2500, bonusPerPayer: 500,
+    })
     expect(deutsch.patterns.some((item) => item.label === '德国')).toBe(true)
-    expect(deutsch.patterns.some((item) => item.label === '德国 +5 底注（并入基数）')).toBe(true)
+    expect(deutsch.patterns.some((item) => item.label === '德国 +5 底注（算完倍数后加）')).toBe(true)
   })
 
-  it('德国 +5 底注并入基数后随自摸倍数放大：闲家自摸庄付 48 底注、两闲各付 24 底注', () => {
+  it('德国 +5 底注在牌型得分算完后固定加：闲家自摸平胡德国闲付 9 元、庄付 13 元', () => {
     const makePlayers = (): GamePlayer[] => [0, 1, 2, 3].map((seat) => ({
       name: `p${seat}`, avatar: '', score: 2000, seat, hand: [], discards: [], melds: [], redCount: 0, drawnTileIndex: -1,
     }))
@@ -209,37 +210,41 @@ describe('德国', () => {
       'm1', 'm1', 'm1', 'm4', 'm5', 'm6', 'p4', 'p5', 'p6', 's7', 's8', 's9', 'east', 'east',
     ]
     const selfDraw = { ...FLAGS, selfDraw: true }
-    // 闲家(1) 自摸平胡德国：基数 (1+5) × 德国 2 = 12 倍，H=1200；
-    // 庄付 4H=4800、两闲各付 2H=2400，共 9600（都是普通自摸 800 的 12 倍）。
+    // 闲家(1) 自摸平胡德国：牌型得分 = 平胡 1 × 自摸 2 × 德国 2 = 4，算完后 +5 底注 = 9 倍（展示倍数）。
+    // 收付表基数 H=200（德国 2 倍），闲家自摸两闲各付 2H=400、庄付 4H=800；
+    // +5 底注固定 500 原始分加到每家：两闲各 900（9 元）、庄 1300（13 元），赢家 +3100。
     const deutsch = scoreFan(hand, 0, ['p1', 'p9'], selfDraw, [], [], undefined, true)!
+    expect(deutsch.fan).toBe(9)
     const players = makePlayers()
     JIANAN_RULESET.score.applyWinSettlement!(players, 1, deutsch.settlement, 0, null)
     const rawDeltas = players.map((player) => player.score - 2000)
-    expect(rawDeltas).toEqual([-4800, 9600, -2400, -2400])
+    expect(rawDeltas).toEqual([-1300, 3100, -900, -900])
 
     const normal = scoreFan(hand, 0, ['p1', 'p9'], selfDraw)!
     const normalPlayers = makePlayers()
     JIANAN_RULESET.score.applyWinSettlement!(normalPlayers, 1, normal.settlement, 0, null)
     const normalDeltas = normalPlayers.map((player) => player.score - 2000)
     expect(normalDeltas).toEqual([-400, 800, -200, -200])
-    // 德国比普通自摸多收的部分：每家都是原来的 12 倍（+5 底注也吃了自摸/德国倍数）。
-    expect(rawDeltas.map((delta, index) => delta - normalDeltas[index])).toEqual([-4400, 8800, -2200, -2200])
-    // 1 元底注时：5 底注本值 5 元，并入基数后再随倍数放大；原始分换算成元四家零和。
-    expect(convertDeltasToYuan(rawDeltas, 0.2, 100)).toEqual([-9, 19, -5, -5])
+    // 1 元底注换算成元：庄 -13、赢家 +31、两闲各 -9，四家零和。
+    expect(convertDeltasToYuan(rawDeltas, 1, 100)).toEqual([-13, 31, -9, -9])
   })
 
-  it('德国 +5 底注并入基数后点炮者那份也翻倍', () => {
+  it('闲家点炮平胡德国、博 1 张副精：点炮者 (1×2×2+5)×2=18，庄 18，另一闲 (1×2+5)×2=14', () => {
     const players: GamePlayer[] = [0, 1, 2, 3].map((seat) => ({
       name: `p${seat}`, avatar: '', score: 2000, seat, hand: [], discards: [], melds: [], redCount: 0, drawnTileIndex: -1,
     }))
     const hand: TileType[] = [
       'm1', 'm1', 'm1', 'm4', 'm5', 'm6', 'p4', 'p5', 'p6', 's7', 's8', 's9', 'east', 'east',
     ]
-    // 闲家(1) 胡闲家(2) 点炮：基数 (1+5) × 德国 2 = 12 倍，H=1200；
-    // 庄付 2H=2400、点炮者 2H=2400、另一闲付 H=1200，共 6000。
-    const deutsch = scoreFan(hand, 0, ['p1', 'p9'], FLAGS, [], [], undefined, true)!
+    // 闲家(1) 胡闲家(2) 点炮、已博 1 张副精（×2）、德国：
+    // 点炮者：平胡 1 × 点炮 2 × 德国 2 = 4，+5 底注 = 9，× 博精 2 = 18 元；
+    // 庄家（与庄家相关的一笔 ×2）：同样 18 元；另一闲家：(1×2+5)×2 = 14 元；赢家共收 50 元。
+    const bo = { mainCount: 0, viceCount: 1, multiplier: 2 }
+    const deutsch = scoreFan(hand, 0, ['p1', 'p9'], FLAGS, [], [], bo, true)!
+    expect(deutsch.fan).toBe(14)
     JIANAN_RULESET.score.applyWinSettlement!(players, 1, deutsch.settlement, 0, 2)
-    expect(players.map(({ score }) => score)).toEqual([-400, 8000, -400, 800])
+    expect(players.map(({ score }) => score)).toEqual([200, 7000, 200, 600])
+    expect(players.map((player) => player.score - 2000).map((delta) => delta / 100)).toEqual([-18, 50, -18, -14])
   })
 })
 
@@ -319,15 +324,30 @@ describe('德国：精全部还原', () => {
     expect(canTuiJingSelfDrawWin(restoredHand, 0, jokers, [])).toBe(true)
   })
 
-  it('精还原按德国结算：+5 底注并入基数再乘 ×2，共 12 倍', () => {
+  it('大七对里精按原牌面用（含精刻子/副露刻子）也算德国', () => {
+    // 正精 m2 三张当 m2 刻子，其余三刻一将，按原牌面就是大七对（不是拿精当万能牌）。
+    const closed: TileType[] = [
+      'm2', 'm2', 'm2', 'p5', 'p5', 'p5', 's7', 's7', 's7', 'east', 'east', 'east', 'north', 'north',
+    ]
+    expect(isTuiJingDeutsch(closed, jokers)).toBe(true)
+    expect(canTuiJingSelfDrawWin(closed, 0, jokers, [])).toBe(true)
+    // 带两副刻子副露（全刻/杠）的大七对，精仍是原牌面。
+    const open: TileType[] = ['m2', 'm2', 'm2', 'p5', 'p5', 'p5', 'north', 'north']
+    expect(isTuiJingDeutsch(open, jokers, 2, 2)).toBe(true)
+    expect(canTuiJingSelfDrawWin(open, 2, jokers, [], 2)).toBe(true)
+  })
+
+  it('精还原按德国结算：牌型得分（平胡 1 × 德国 2）算完 +5 底注 = 7 倍', () => {
     const score = scoreFan(restoredHand, 0, jokers, FLAGS)! as ReturnType<typeof scoreFan>
     expect(score).not.toBeNull()
     const deutsch = scoreFan(restoredHand, 0, jokers, FLAGS, [], [], undefined, isTuiJingDeutsch(restoredHand, jokers))!
-    expect(deutsch.fan).toBe(12)
+    expect(deutsch.fan).toBe(7)
     expect(deutsch.patterns.some((item) => item.label === '德国')).toBe(true)
-    expect(deutsch.patterns.some((item) => item.label === '德国 +5 底注（并入基数）')).toBe(true)
-    expect(deutsch.settlement.nonDealerPays).toBe(score.settlement.nonDealerPays * 12)
-    expect(deutsch.settlement.bonusPerPayer).toBeUndefined()
+    expect(deutsch.patterns.some((item) => item.label === '德国 +5 底注（算完倍数后加）')).toBe(true)
+    expect(score.settlement).toEqual({ H: 100, dealerPays: 200, nonDealerPays: 100, total: 500 })
+    expect(deutsch.settlement).toEqual({
+      H: 200, dealerPays: 400, nonDealerPays: 200, total: 2500, bonusPerPayer: 500,
+    })
   })
 })
 
@@ -359,5 +379,60 @@ describe('手牌有精不能胡：博精也不行，精还原可以', () => {
     ]
     expect(canTuiJingSelfDrawWin(restored, 0, jokers, [])).toBe(true)
     expect(canTuiJingSelfDrawWin(restored, 0, jokers, ['p9', 'm3'])).toBe(true)
+  })
+})
+
+describe('带精自摸：至少一家被封顶 300 才放行', () => {
+  const jokers: TileType[] = ['m2', 'm3']
+  // 七星十三烂（4 番）缺一张，用副精 m3 当万能牌补（带精非德国）。
+  const qiXingWithJoker: TileType[] = [
+    'east', 'south', 'west', 'north', 'red', 'green', 'white',
+    'm1', 'm3', 'm7', 'p2', 'p5', 'p8', 's1',
+  ]
+
+  it('带精大牌自摸 + 博精够大，至少一家原本应付超过 300 → 放行', () => {
+    expect(isTuiJingDeutsch(qiXingWithJoker, jokers)).toBe(false)
+    // 七星 4 番 × 博精 2 正 1 副（×32）= 128 底；闲家自摸，庄家原本付 4×128=512 元 → 封顶 300。
+    expect(jokerSelfDrawHitsCap({
+      winHand: qiXingWithJoker,
+      exposedMeldCount: 0,
+      jokers,
+      discards: ['m2', 'm2', 'm3'],
+      isDealer: false,
+    })).toBe(true)
+  })
+
+  it('同样大牌但博精不够、没人被打爆 → 不放行', () => {
+    // 只博 1 张正精（×4）：七星 4 番 × 4 = 16 底，闲家自摸庄家只付 64 元，没人到 300。
+    expect(jokerSelfDrawHitsCap({
+      winHand: qiXingWithJoker,
+      exposedMeldCount: 0,
+      jokers,
+      discards: ['m2'],
+      isDealer: false,
+    })).toBe(false)
+    // 无博精、非庄自摸：七星 4 番，庄家付 16 元。
+    expect(jokerSelfDrawHitsCap({
+      winHand: qiXingWithJoker,
+      exposedMeldCount: 0,
+      jokers,
+      discards: [],
+      isDealer: false,
+    })).toBe(false)
+  })
+
+  it('普通带精平胡自摸远不到 300，不放行', () => {
+    const hand: TileType[] = [
+      'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'p2', 'p3', 'p4', 's7', 's8', 's9', 'east', 'm2',
+    ]
+    // 带精平胡（m1/m4 等按原样，最后一张精 m2 配 east?）——直接确认不代表大牌：无博精、非庄。
+    expect(isTuiJingDeutsch(hand, jokers)).toBe(false)
+    expect(jokerSelfDrawHitsCap({
+      winHand: hand,
+      exposedMeldCount: 0,
+      jokers,
+      discards: [],
+      isDealer: false,
+    })).toBe(false)
   })
 })

@@ -1,5 +1,6 @@
 import { getCurrentInstance, inject, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import type { InjectionKey, Ref } from 'vue'
+import { AI_VOICE_PACKS, tableAiVoicePacks, voicePackAudioFiles, type AiVoicePackId } from './voicePacks'
 const AUDIO_BASE = `${import.meta.env.BASE_URL}audio/`
 const SUIT_AUDIO_FILES = ['m', 'p', 's'].flatMap((suit) => (
   Array.from({ length: 9 }, (_, index) => `${index + 1}${suit}.mp3`)
@@ -25,6 +26,8 @@ const EFFECT_AUDIO_FILES = [
   'sounds/mingang_windy.wav',
 ]
 const EFFECT_WAIT_TIMEOUT_MS = 4_000
+/** 牌名报牌语音（可带 voices/<声线>/ 前缀）：新弃牌报牌要先收掉上一条未播完的报牌。 */
+const TILE_VOICE_NAME = /^(?:voices\/[^/]+\/)?[1-9][mpsz]\.mp3$/
 const BGM_VOLUME = 0.32
 /** 默认循环 BGM；`audio/` 下的文件名。 */
 export const DEFAULT_BGM_FILE = 'bg.ogg'
@@ -171,17 +174,36 @@ export function useAudio() {
     return audio
   }
 
+  const effectPreloadTasks = new Map<string, Promise<void>>()
+  const effectLoaded = new Set<string>()
+  /** 正在预加载或已成功预加载的 AI 声线（避免同一套重复拉 39 条；失败后移除，后续可补拉）。 */
+  const requestedVoicePacks = new Set<AiVoicePackId>()
+
   async function preloadEffect(name: string) {
-    try {
-      const response = await fetch(`${AUDIO_BASE}${name}`, { cache: 'force-cache' })
-      if (!response.ok) throw new Error(`Failed to preload audio: ${name}`)
-      const objectUrl = URL.createObjectURL(await response.blob())
-      effectObjectUrls.add(objectUrl)
-      effectTemplates.set(name, createTemplate(objectUrl))
-    } catch {
-      // 单个资源异常时保留网络地址回退，避免阻断整局游戏。
-      effectTemplates.set(name, createTemplate(`${AUDIO_BASE}${name}`))
-    }
+    if (effectLoaded.has(name)) return
+    const pending = effectPreloadTasks.get(name)
+    if (pending) return pending
+    const task = (async () => {
+      try {
+        const response = await fetch(`${AUDIO_BASE}${name}`, { cache: 'force-cache' })
+        if (!response.ok) throw new Error(`Failed to preload audio: ${name}`)
+        const objectUrl = URL.createObjectURL(await response.blob())
+        effectObjectUrls.add(objectUrl)
+        effectTemplates.set(name, createTemplate(objectUrl))
+        effectLoaded.add(name)
+      } catch {
+        // 单个资源异常时保留网络地址回退，避免阻断整局游戏；环境无 Audio（测试/卸载）时直接放弃该条预加载。
+        try {
+          effectTemplates.set(name, createTemplate(`${AUDIO_BASE}${name}`))
+        } catch {
+          // 播放时 playEffect 会自行 new Audio，不依赖预加载模板
+        }
+      } finally {
+        effectPreloadTasks.delete(name)
+      }
+    })()
+    effectPreloadTasks.set(name, task)
+    return task
   }
 
   // 主动 fetch 才能确保移动浏览器完整下载资源；单纯 audio.preload 可能被系统忽略。
@@ -190,9 +212,48 @@ export function useAudio() {
   // 保持预加载任务活跃，但不让网络请求阻塞牌桌首次渲染。
   void effectsReady
 
+  /**
+   * 按需预加载 AI 声线（每套 39 条）：只在牌桌名单确定/换人时加载这一桌用到的 3 套，
+   * 不再首屏后台把 12 套 468 条全拉一遍；某套还没加载完就用到时，playEffect 会自动走网络地址回退，不卡动作。
+   */
+  function preloadVoicePacks(packs: readonly AiVoicePackId[]): Promise<void> {
+    const targets = packs.filter((pack) => AI_VOICE_PACKS.includes(pack) && !requestedVoicePacks.has(pack))
+    if (!targets.length) return Promise.resolve()
+    for (const pack of targets) requestedVoicePacks.add(pack)
+    const releaseFailed = () => {
+      // 任一文件未成功即释放整套声线占位：下次调用/播放时只补拉失败条目（已成功的会直接跳过）。
+      for (const pack of targets) {
+        if (voicePackAudioFiles(pack).some((name) => !effectLoaded.has(name))) requestedVoicePacks.delete(pack)
+      }
+    }
+    return effectsReady
+      .then(async () => {
+        for (const pack of targets) {
+          await Promise.all(voicePackAudioFiles(pack).map(preloadEffect))
+        }
+        releaseFailed()
+      })
+      .catch(() => {
+        // 预加载失败不阻断游戏；播放时会回退到网络地址，并保留后续补拉机会
+        releaseFailed()
+      })
+  }
+
+  /** 按整桌四人名单预加载实际会用到的 AI 声线（同桌防撞声后每桌 3 套）。 */
+  function preloadTableVoices(playerNames: readonly (string | null | undefined)[]): Promise<void> {
+    return preloadVoicePacks(tableAiVoicePacks(playerNames))
+  }
+
   function playEffect(name: string, volume = 1, onFinish?: () => void): EffectAudio | null {
     if (!soundOn.value || !effectsOn.value || !name) return null
+    // 报牌一次只留最新一条：旧报牌还没播完就叠上新牌名，会把上一张听成这一张。
+    if (TILE_VOICE_NAME.test(name)) stopTileVoices()
     const template = effectTemplates.get(name)
+    // 用到还没预加载的声线（刚换上的对手，或上次预加载失败只剩网络回退模板）时补拉这一套，本次先走回退。
+    const voicePack = /^voices\/([^/]+)\//.exec(name)?.[1] as AiVoicePackId | undefined
+    if ((!template || !effectLoaded.has(name)) && voicePack && AI_VOICE_PACKS.includes(voicePack)) {
+      void preloadVoicePacks([voicePack])
+    }
     const audio = (template
       ? template.cloneNode(true)
       : new Audio(`${AUDIO_BASE}${name}`)) as EffectAudio
@@ -553,6 +614,16 @@ export function useAudio() {
     await applyBgmTrack(bgmTrackFile, 0)
   }
 
+  /** 收掉仍在播放的牌名报牌语音（不影响吃碰杠胡等动作喊话与其它音效）。 */
+  function stopTileVoices() {
+    for (const audio of [...activeEffects]) {
+      if (!TILE_VOICE_NAME.test(audio.dataset?.effectName ?? '')) continue
+      audio.pause()
+      try { audio.currentTime = 0 } catch { /* 只读媒体元素 */ }
+      audio.__releaseEffect?.()
+    }
+  }
+
   function stopEffects() {
     activeEffects.forEach((audio) => {
       audio.pause()
@@ -613,6 +684,8 @@ export function useAudio() {
     setBgmTrack,
     playEffect,
     playEffectAndWait,
+    preloadVoicePacks,
+    preloadTableVoices,
     startBgm,
     preloadBgm,
     preloadBgmTrack,

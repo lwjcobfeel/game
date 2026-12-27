@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { TileType } from '../../core/contracts/types'
 import {
+  boJingMultiplierFromRiver,
   dangerRateAgainst,
   dangerWeight,
   discardDanger,
+  estimatedCappedWinYuan,
   handValueBonus,
   jokerFloatBonus,
   opponentThreat,
@@ -98,6 +100,31 @@ describe('aiRead 牌值与博精', () => {
   })
 
   
+  it('牌河博精倍率：正精 ×4、副精 ×2 连乘', () => {
+    expect(boJingMultiplierFromRiver([], JOKERS)).toBe(1)
+    expect(boJingMultiplierFromRiver(['s8'], JOKERS)).toBe(4)
+    expect(boJingMultiplierFromRiver(['s9', 's9'], JOKERS)).toBe(4)
+    expect(boJingMultiplierFromRiver(['s8', 's9'], JOKERS)).toBe(8)
+    expect(boJingMultiplierFromRiver(['s8', 's8', 's8', 's9'], JOKERS)).toBe(128)
+  })
+
+  it('封顶感知：胡牌收入按每家最多 300 元估算，博精到封顶后再涨倍数不再增值', () => {
+    const low = estimatedCappedWinYuan(1, true)
+    const mid = estimatedCappedWinYuan(16, true)
+    const capped64 = estimatedCappedWinYuan(64, true)
+    const capped256 = estimatedCappedWinYuan(256, true)
+    expect(low).toBeGreaterThan(0)
+    expect(mid).toBeGreaterThan(low)
+    expect(capped64).toBe(900)
+    expect(capped256).toBe(900)
+    // 牌值奖励同样在封顶后走平：3 张正精（64 倍）与 4 张正精（256 倍）同分
+    const threeMain = handValueBonus({ hand: ['m1'], jokers: JOKERS, selfDiscards: ['s8', 's8', 's8'] })
+    const fourMain = handValueBonus({ hand: ['m1'], jokers: JOKERS, selfDiscards: ['s8', 's8', 's8', 's8'] })
+    const twoMain = handValueBonus({ hand: ['m1'], jokers: JOKERS, selfDiscards: ['s8', 's8'] })
+    expect(fourMain).toBe(threeMain)
+    expect(threeMain).toBeGreaterThan(twoMain)
+  })
+
   it('博精奖励：听牌时飘 > 一向听飘 > 离听牌远', () => {
     const ready = jokerFloatBonus({
       handAfter: ['m1'], jokers: JOKERS,
@@ -133,7 +160,7 @@ describe('aiRead 牌效与牌型', () => {
     expect(connected).toBeGreaterThan(scattered)
   })
 
-  it('特殊牌型潜力：七对/十三幺方向会给额外加权', () => {
+  it('特殊牌型潜力：七对/十三烂方向会给额外加权', () => {
     const pairs = ['m1', 'm1', 'p2', 'p2', 's3', 's3', 'east', 'east', 'red', 'red', 'm5', 'm6', 'm7'] as TileType[]
     const info = patternPotentialInfo(pairs, 0, [])
     expect(info.specialScore).toBeGreaterThan(0)

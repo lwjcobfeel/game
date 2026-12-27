@@ -2,8 +2,9 @@
 import { removeLastDiscard } from '../../core/rules/actions'
 import { performDiscardGang, performPeng, type ActionContext } from '../../core/rules/actions'
 import { sortTilesWithJokers } from '../../core/rules/tiles'
+import { tableVoiceSound } from '../../core/presentation/voicePacks'
 import { PACE_MS } from '../../core/local/localGameConfig'
-import type { TileType } from '../../core/contracts/types'
+import type { GamePlayer, TileType } from '../../core/contracts/types'
 import type { JiananController, JiananHuAction, JiananTurnContext } from './jiananControllers'
 import {
   canChi,
@@ -21,6 +22,7 @@ import {
   canTuiJingWinOnDiscard,
   createTuiJingPassState,
   isTuiJingDeutsch,
+  jokerSelfDrawHitsCap,
   noteTuiJingPassedHu,
   noteTuiJingPassedPeng,
   resetTuiJingPassState,
@@ -59,6 +61,10 @@ interface JiananTurnOrchestratorOptions {
   followDealer?: FollowDealerTracker
   /** 账号断点续玩：到达稳定可恢复点（轮到某家决策 / 刚打出弃牌待响应）时回调。 */
   onProgress?: (resume: JiananResumePoint, passStates: TuiJingPassState[], passStateRound: number) => void
+  /** 金额模式：胡牌封顶（元）；用于判断带精自摸是否因最少一家被封顶而放行。 */
+  getWinCap?: () => number | null | undefined
+  /** 金额模式：原始分 → 元换算（与结算同一套，带精自摸封顶判定复用）。 */
+  convertDeltas?: (deltas: number[]) => number[]
 }
 
 export function createJiananTurnOrchestrator(options: JiananTurnOrchestratorOptions) {
@@ -123,6 +129,26 @@ export function createJiananTurnOrchestrator(options: JiananTurnOrchestratorOpti
     )).length ?? 0
   }
 
+  /** 带精自摸（非德国）是否因至少一家输家触发封顶而允许胡。 */
+  function jokerSelfDrawCapFor(playerIndex: number, player: GamePlayer, kongBloom: boolean): boolean {
+    if (!isTuiJing) return false
+    const cap = options.getWinCap?.()
+    if (typeof cap !== 'number' || !Number.isFinite(cap) || cap <= 0) return false
+    return jokerSelfDrawHitsCap({
+      winHand: player.hand,
+      exposedMeldCount: options.structuralMeldCount(playerIndex),
+      exposedTripletMeldCount: exposedTripletMeldCount(playerIndex),
+      jokers: state.jokerTiles.value,
+      jokerSubstitutes: state.wildcardTiles.value,
+      discards: player.discards,
+      isDealer: playerIndex === state.dealer.value,
+      kongBloom,
+      ruleset,
+      cap,
+      convertDeltas: options.convertDeltas,
+    })
+  }
+
   /** 能碰且没有被「失碰」过手锁住。 */
   function effectiveCanPeng(playerIndex: number, tile: TileType): boolean {
     const player = state.players[playerIndex]
@@ -159,7 +185,7 @@ export function createJiananTurnOrchestrator(options: JiananTurnOrchestratorOpti
       ordinaryJokers,
       jokerSubstitutes: state.wildcardTiles.value,
       boJing: computeBoJing(player.discards, state.jokerTiles.value),
-      tuijingDeutsch: isTuiJingDeutsch(winHand, state.jokerTiles.value, structural),
+      tuijingDeutsch: isTuiJingDeutsch(winHand, state.jokerTiles.value, structural, exposedTripletMeldCount(playerIndex)),
       exposedTripletMeldCount: exposedTripletMeldCount(playerIndex),
     })
     return score?.fan ?? 0
@@ -296,6 +322,8 @@ export function createJiananTurnOrchestrator(options: JiananTurnOrchestratorOpti
       chiOptions,
       visibleTiles: visibleTilesFor(playerIndex),
       jokerSubstitutes: state.wildcardTiles.value,
+      melds: player.melds,
+      selfDiscards: [...player.discards],
       ruleset,
     }
     const allowed = canWinDiscard(playerIndex, tile, { dihu })
@@ -503,7 +531,7 @@ export function createJiananTurnOrchestrator(options: JiananTurnOrchestratorOpti
     player.melds.push({ type: 'chi', tile, from, tiles: meld.tiles })
     state.currentPlayer.value = playerIndex
     options.tableContext.showTableAction('chi', playerIndex, from, tile, player.melds.length - 1)
-    options.tableContext.playSound('chi.mp3')
+    options.tableContext.playSound(tableVoiceSound('chi.mp3', playerIndex, state.players.map((item) => item.name)))
   }
 
   // ── 加杠 / 抢杠 ────────────────────────────────────────────────
@@ -538,9 +566,14 @@ export function createJiananTurnOrchestrator(options: JiananTurnOrchestratorOpti
     const action = await options.controllers[robberIndex].requestRobKong({
       hand: robber.hand,
       exposedMelds: options.structuralMeldCount(robberIndex),
+      exposedTripletMeldCount: exposedTripletMeldCount(robberIndex),
       tile: kong.tile,
       from: kong.playerIndex,
       jokers: state.jokerTiles.value,
+      jokerSubstitutes: state.wildcardTiles.value,
+      melds: robber.melds,
+      selfDiscards: [...robber.discards],
+      ruleset,
     })
     if (hasSettled() || state.pendingKong.value !== kong) return
     // 抢杠响应来自远端客户端，必须在收到 hu 后再次用房主状态验牌。
@@ -608,6 +641,8 @@ export function createJiananTurnOrchestrator(options: JiananTurnOrchestratorOpti
       drawnTile: !turnOptions.skipDraw && player.drawnTileIndex >= 0
         ? player.hand[player.drawnTileIndex] ?? null : null,
       jokerSubstitutes: state.wildcardTiles.value,
+      // 带精自摸放行：手牌有精且非德国时，自摸结算至少一家输家被封顶 300 才可胡。
+      jokerSelfDrawCap: isTuiJing && jokerSelfDrawCapFor(playerIndex, player, Boolean(kongBloom)),
       // 自己的牌河（含本局打出的精，用于结算博精倍数；被吃碰杠拿走的牌已不在里面）。
       selfDiscards: [...player.discards],
       opponents: opponentsFor(playerIndex),
@@ -626,12 +661,17 @@ export function createJiananTurnOrchestrator(options: JiananTurnOrchestratorOpti
               jokerSubstitutes: state.wildcardTiles.value,
               exposedTripletMeldCount: tripletMeldCount,
             })
-            // 吉安推精：手牌有精当万能牌用（非精还原）不能胡，自摸也不行；只有德国（无精或精全部还原）可胡。
-            const eligibleWin = structuralWin && canTuiJingSelfDrawWin(
-              player.hand,
-              options.structuralMeldCount(playerIndex),
-              state.jokerTiles.value,
-              player.discards,
+            // 吉安推精：手牌有精当万能牌用（非精还原）默认不能胡；只有德国（无精或精全部还原）可胡，
+            // 或按带精自摸结算至少一家输家被封顶 300 元时放行。
+            const eligibleWin = structuralWin && (
+              canTuiJingSelfDrawWin(
+                player.hand,
+                options.structuralMeldCount(playerIndex),
+                state.jokerTiles.value,
+                player.discards,
+                tripletMeldCount,
+              )
+              || jokerSelfDrawCapFor(playerIndex, player, api.isKongDraw(playerIndex))
             )
             if (!eligibleWin) {
               return options.discardTile(playerIndex, player.hand.length - 1)
