@@ -1,7 +1,7 @@
 // 四个赛区的全部 87 个角色（87 张专属头像 public/avatars/<id>.webp）：
 // - 吉安（jian）：本家默认「吉州薄酥」+ 12 位吉安各地特产对手（新档 13 个全部解锁可选）
 // - 江西（jiangxi）：10 个地市代表特产（每季 + 吉安晋级种子组成 11 位 AI 对手）
-// - 全国（china）：34 个省级行政区代表特产（每季随机抽 10 位 + 江西种子）
+// - 全国（china）：34 个省级行政区代表特产（角色名均带省级行政区地名；每季随机抽 10 位 + 江西种子）
 // - 世界（world）：30 个国家/地区美食代表（每季随机抽 10 位 + 全国种子）
 // 每个角色同时可以是玩家可选角色与 AI 对手；tier（1 最温和 → 4 最难缠）决定对手出场顺序与牌风。
 
@@ -98,38 +98,38 @@ const JIANGXI_SEEDS: readonly CharacterSeed[] = [
 const CHINA_SEEDS: readonly CharacterSeed[] = [
   ['cn-beijing', '北京烤鸭', 2, '🦆', '片得讲究，做牌也要体面'],
   ['cn-tianjin', '天津麻花', 1, '🥨', '拧得一手好花，牌路也拐弯'],
-  ['cn-hebei', '驴肉火烧', 1, '🫓', '外脆里实，落地就开胡'],
-  ['cn-shanxi', '刀削面', 1, '🍜', '刀刀利落，出牌不拖泥带水'],
-  ['cn-neimenggu', '烤全羊', 3, '🐑', '草原大胃王，专往大了做'],
-  ['cn-liaoning', '老边饺子', 1, '🥟', '皮薄馅足，藏得住心思'],
-  ['cn-jilin', '延边冷面', 1, '🍜', '冰凉酸甜，冷静得可怕'],
-  ['cn-heilongjiang', '锅包肉', 3, '🍖', '外酥里嫩，甜口也带劲'],
-  ['cn-shanghai', '生煎包', 2, '🥟', '底脆汁多，小算盘打得响'],
-  ['cn-jiangsu', '大闸蟹', 2, '🦀', '横着走，精打细算一绝'],
-  ['cn-zhejiang', '西湖醋鱼', 2, '🐟', '酸香勾人，后手最致命'],
-  ['cn-anhui', '臭鳜鱼', 1, '🐟', '闻着上头，胡起来要命'],
-  ['cn-fujian', '佛跳墙', 2, '🍲', '一坛好料，慢火煨出大牌'],
-  ['cn-jiangxi', '瓦罐汤', 3, '🍲', '小火慢煨，越焖越有味道'],
-  ['cn-shandong', '煎饼卷大葱', 2, '🌯', '实在！卷起袖子就是干'],
-  ['cn-henan', '烩面', 1, '🍜', '宽厚一碗，扛得住持久战'],
-  ['cn-hubei', '热干面', 3, '🍜', '拌得浓稠，抓起牌来不放手'],
-  ['cn-hunan', '臭豆腐', 3, '🍢', '闻着冲，打起牌来更冲'],
-  ['cn-guangdong', '虾饺', 3, '🥟', '一盅两件，叹着茶把钱赢'],
-  ['cn-guangxi', '螺蛳粉', 4, '🍜', '酸笋一开，全场让三分'],
-  ['cn-hainan', '文昌鸡', 4, '🐔', '皮黄肉嫩，看着温顺下手准'],
+  ['cn-hebei', '河北驴肉火烧', 1, '🫓', '外脆里实，落地就开胡'],
+  ['cn-shanxi', '山西刀削面', 1, '🍜', '刀刀利落，出牌不拖泥带水'],
+  ['cn-neimenggu', '内蒙古烤全羊', 3, '🐑', '草原大胃王，专往大了做'],
+  ['cn-liaoning', '辽宁老边饺子', 1, '🥟', '皮薄馅足，藏得住心思'],
+  ['cn-jilin', '吉林延边冷面', 1, '🍜', '冰凉酸甜，冷静得可怕'],
+  ['cn-heilongjiang', '黑龙江锅包肉', 3, '🍖', '外酥里嫩，甜口也带劲'],
+  ['cn-shanghai', '上海生煎包', 2, '🥟', '底脆汁多，小算盘打得响'],
+  ['cn-jiangsu', '江苏大闸蟹', 2, '🦀', '横着走，精打细算一绝'],
+  ['cn-zhejiang', '浙江西湖醋鱼', 2, '🐟', '酸香勾人，后手最致命'],
+  ['cn-anhui', '安徽臭鳜鱼', 1, '🐟', '闻着上头，胡起来要命'],
+  ['cn-fujian', '福建佛跳墙', 2, '🍲', '一坛好料，慢火煨出大牌'],
+  ['cn-jiangxi', '江西瓦罐汤', 3, '🍲', '小火慢煨，越焖越有味道'],
+  ['cn-shandong', '山东煎饼卷大葱', 2, '🌯', '实在！卷起袖子就是干'],
+  ['cn-henan', '河南烩面', 1, '🍜', '宽厚一碗，扛得住持久战'],
+  ['cn-hubei', '湖北热干面', 3, '🍜', '拌得浓稠，抓起牌来不放手'],
+  ['cn-hunan', '湖南臭豆腐', 3, '🍢', '闻着冲，打起牌来更冲'],
+  ['cn-guangdong', '广东虾饺', 3, '🥟', '一盅两件，叹着茶把钱赢'],
+  ['cn-guangxi', '广西螺蛳粉', 4, '🍜', '酸笋一开，全场让三分'],
+  ['cn-hainan', '海南文昌鸡', 4, '🐔', '皮黄肉嫩，看着温顺下手准'],
   ['cn-chongqing', '重庆火锅', 4, '🍲', '红汤翻滚，越煮越猛'],
-  ['cn-sichuan', '麻婆豆腐', 4, '🌶️', '麻辣鲜烫，一把牌全是爆点'],
-  ['cn-guizhou', '酸汤鱼', 3, '🐟', '酸辣开胃，越打越精神'],
-  ['cn-yunnan', '过桥米线', 2, '🍜', '一碗过桥，套路一层又一层'],
-  ['cn-xizang', '酥油茶', 2, '🍵', '浓郁暖身，高原上的耐力王'],
-  ['cn-shaanxi', '肉夹馍', 3, '🥙', '馍脆肉烂，出手快准狠'],
-  ['cn-gansu', '兰州牛肉面', 2, '🍜', '一清二白三红四绿，讲究人'],
-  ['cn-qinghai', '酿皮', 1, '🥗', '凉凉爽爽，专治各种上头'],
-  ['cn-ningxia', '手抓羊肉', 3, '🍖', '大口吃肉，大牌照抓不误'],
-  ['cn-xinjiang', '大盘鸡', 4, '🍗', '分量十足，一上桌就压场'],
-  ['cn-hongkong', '港式鸡蛋仔', 4, '🧇', '外脆内软，格子都算得清清楚楚'],
-  ['cn-macau', '葡式蛋挞', 4, '🥧', '层层起酥，焦糖心思最难猜'],
-  ['cn-taiwan', '台式凤梨酥', 4, '🍍', '酥皮包酸甜，越品越有心机'],
+  ['cn-sichuan', '四川麻婆豆腐', 4, '🌶️', '麻辣鲜烫，一把牌全是爆点'],
+  ['cn-guizhou', '贵州酸汤鱼', 3, '🐟', '酸辣开胃，越打越精神'],
+  ['cn-yunnan', '云南过桥米线', 2, '🍜', '一碗过桥，套路一层又一层'],
+  ['cn-xizang', '西藏酥油茶', 2, '🍵', '浓郁暖身，高原上的耐力王'],
+  ['cn-shaanxi', '陕西肉夹馍', 3, '🥙', '馍脆肉烂，出手快准狠'],
+  ['cn-gansu', '甘肃兰州牛肉面', 2, '🍜', '一清二白三红四绿，讲究人'],
+  ['cn-qinghai', '青海酿皮', 1, '🥗', '凉凉爽爽，专治各种上头'],
+  ['cn-ningxia', '宁夏手抓羊肉', 3, '🍖', '大口吃肉，大牌照抓不误'],
+  ['cn-xinjiang', '新疆大盘鸡', 4, '🍗', '分量十足，一上桌就压场'],
+  ['cn-hongkong', '香港鸡蛋仔', 4, '🧇', '外脆内软，格子都算得清清楚楚'],
+  ['cn-macau', '澳门葡式蛋挞', 4, '🥧', '层层起酥，焦糖心思最难猜'],
+  ['cn-taiwan', '台湾凤梨酥', 4, '🍍', '酥皮包酸甜，越品越有心机'],
 ]
 
 const WORLD_SEEDS: readonly CharacterSeed[] = [
@@ -199,6 +199,47 @@ export const ALL_CHARACTER_NAMES: readonly string[] = TABLE_CHARACTERS.map((char
 const byId = new Map(TABLE_CHARACTERS.map((character) => [character.id, character]))
 const byName = new Map(TABLE_CHARACTERS.map((character) => [character.name, character]))
 
+/** 全国赛区补地名前的旧角色名 → 现用名（旧存档、回放与排行榜兼容）。 */
+export const LEGACY_CHARACTER_NAMES: Readonly<Record<string, string>> = {
+  驴肉火烧: '河北驴肉火烧',
+  刀削面: '山西刀削面',
+  烤全羊: '内蒙古烤全羊',
+  老边饺子: '辽宁老边饺子',
+  延边冷面: '吉林延边冷面',
+  锅包肉: '黑龙江锅包肉',
+  生煎包: '上海生煎包',
+  大闸蟹: '江苏大闸蟹',
+  西湖醋鱼: '浙江西湖醋鱼',
+  臭鳜鱼: '安徽臭鳜鱼',
+  佛跳墙: '福建佛跳墙',
+  瓦罐汤: '江西瓦罐汤',
+  煎饼卷大葱: '山东煎饼卷大葱',
+  烩面: '河南烩面',
+  热干面: '湖北热干面',
+  臭豆腐: '湖南臭豆腐',
+  虾饺: '广东虾饺',
+  螺蛳粉: '广西螺蛳粉',
+  文昌鸡: '海南文昌鸡',
+  麻婆豆腐: '四川麻婆豆腐',
+  酸汤鱼: '贵州酸汤鱼',
+  过桥米线: '云南过桥米线',
+  酥油茶: '西藏酥油茶',
+  肉夹馍: '陕西肉夹馍',
+  兰州牛肉面: '甘肃兰州牛肉面',
+  酿皮: '青海酿皮',
+  手抓羊肉: '宁夏手抓羊肉',
+  大盘鸡: '新疆大盘鸡',
+  港式鸡蛋仔: '香港鸡蛋仔',
+  葡式蛋挞: '澳门葡式蛋挞',
+  台式凤梨酥: '台湾凤梨酥',
+}
+
+/** 把角色名规范成当前用名：去除首尾空白并把全国赛区旧名映射到带地名的新名。 */
+export function canonicalCharacterName(name: string): string {
+  const trimmed = name.trim()
+  return LEGACY_CHARACTER_NAMES[trimmed] ?? trimmed
+}
+
 export function characterById(id: string | undefined | null): TableCharacter | undefined {
   if (!id) return undefined
   return byId.get(id)
@@ -206,7 +247,7 @@ export function characterById(id: string | undefined | null): TableCharacter | u
 
 export function characterByName(name: string | undefined | null): TableCharacter | undefined {
   if (!name) return undefined
-  return byName.get(name)
+  return byName.get(canonicalCharacterName(name))
 }
 
 /** 按角色名取头像；不认识的名字返回 undefined（调用方自行回退默认头像）。 */

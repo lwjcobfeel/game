@@ -95,24 +95,28 @@ describe('按座位分配语音包', () => {
   })
 
   it('四套方言声线按地域分给对应角色', () => {
-    // 东北：老边饺子（沈阳）、延边冷面（吉林）、锅包肉（哈尔滨）
-    expect(voicePackForCharacter('老边饺子')).toBe('dongbei')
-    expect(voicePackForCharacter('延边冷面')).toBe('dongbei')
-    expect(voicePackForCharacter('锅包肉')).toBe('dongbei')
-    // 天津：天津麻花、驴肉火烧（河北，邻近天津的冀鲁官话区）
+    // 东北：辽宁老边饺子（沈阳）、吉林延边冷面（吉林）、黑龙江锅包肉（哈尔滨）
+    expect(voicePackForCharacter('辽宁老边饺子')).toBe('dongbei')
+    expect(voicePackForCharacter('吉林延边冷面')).toBe('dongbei')
+    expect(voicePackForCharacter('黑龙江锅包肉')).toBe('dongbei')
+    // 天津：天津麻花、河北驴肉火烧（河北，邻近天津的冀鲁官话区）
     expect(voicePackForCharacter('天津麻花')).toBe('tianjin')
-    expect(voicePackForCharacter('驴肉火烧')).toBe('tianjin')
-    // 四川/西南：重庆火锅、麻婆豆腐、酸汤鱼（贵州）、过桥米线（云南）
+    expect(voicePackForCharacter('河北驴肉火烧')).toBe('tianjin')
+    // 四川/西南：重庆火锅、四川麻婆豆腐、贵州酸汤鱼（贵州）、云南过桥米线（云南）
     expect(voicePackForCharacter('重庆火锅')).toBe('sichuan')
-    expect(voicePackForCharacter('麻婆豆腐')).toBe('sichuan')
-    expect(voicePackForCharacter('酸汤鱼')).toBe('sichuan')
-    expect(voicePackForCharacter('过桥米线')).toBe('sichuan')
-    // 粤语：虾饺、港式鸡蛋仔、葡式蛋挞
-    expect(voicePackForCharacter('虾饺')).toBe('cantonese')
+    expect(voicePackForCharacter('四川麻婆豆腐')).toBe('sichuan')
+    expect(voicePackForCharacter('贵州酸汤鱼')).toBe('sichuan')
+    expect(voicePackForCharacter('云南过桥米线')).toBe('sichuan')
+    // 粤语：广东虾饺、香港鸡蛋仔、澳门葡式蛋挞
+    expect(voicePackForCharacter('广东虾饺')).toBe('cantonese')
+    expect(voicePackForCharacter('香港鸡蛋仔')).toBe('cantonese')
+    expect(voicePackForCharacter('澳门葡式蛋挞')).toBe('cantonese')
+    // 补地名前的旧名也按同一角色声线走（旧存档 / 回放兼容）
+    expect(voicePackForCharacter('驴肉火烧')).toBe('tianjin')
     expect(voicePackForCharacter('港式鸡蛋仔')).toBe('cantonese')
-    expect(voicePackForCharacter('葡式蛋挞')).toBe('cantonese')
+    expect(voicePackForCharacter('瓦罐汤')).toBe('grandma')
     // 吉安/江西角色与其余角色保持普通话人声，不配方言
-    for (const name of ['青原土鸡', '吉水腐竹', '南昌拌粉', '螺蛳粉', '北京烤鸭']) {
+    for (const name of ['青原土鸡', '吉水腐竹', '南昌拌粉', '广西螺蛳粉', '北京烤鸭']) {
       expect(DIALECT_VOICE_PACKS).not.toContain(voicePackForCharacter(name))
     }
     expect(DIALECT_VOICE_PACKS).toHaveLength(4)
@@ -165,15 +169,15 @@ describe('同桌防撞声', () => {
     // 三位 base=female 的 AI：依次 female、uncle、youth，不会轮到最后面的方言
     const names = ['吉州薄酥', '吉水腐竹', '井冈蜜柚', '景德镇冷粉']
     expect(voicePacksForTable(names)).toEqual(['default', 'female', 'uncle', 'youth'])
-    // 两个天津角色同桌撞声（天津麻花、驴肉火烧都是 tianjin）：seat1 保留 tianjin，seat2 让到空闲人声 female
-    const tianjin = ['吉州薄酥', '天津麻花', '驴肉火烧', '吉水腐竹']
+    // 两个天津角色同桌撞声（天津麻花、河北驴肉火烧都是 tianjin）：seat1 保留 tianjin，seat2 让到空闲人声 female
+    const tianjin = ['吉州薄酥', '天津麻花', '河北驴肉火烧', '吉水腐竹']
     expect(voicePacksForTable(tianjin)).toEqual(['default', 'tianjin', 'female', 'uncle'])
     expect(tableAiVoicePacks(tianjin)).toEqual(['tianjin', 'female', 'uncle'])
   })
 
   it('三名相同基础声线的 AI 依次让位后仍使用不同的 AI 声线目录', () => {
-    // 九江茶饼、马来西亚椰浆饭、瓦罐汤 都是 grandma
-    const names = ['吉州薄酥', '九江茶饼', '马来西亚椰浆饭', '瓦罐汤']
+    // 九江茶饼、马来西亚椰浆饭、江西瓦罐汤 都是 grandma
+    const names = ['吉州薄酥', '九江茶饼', '马来西亚椰浆饭', '江西瓦罐汤']
     const packs = voicePacksForTable(names)
     expect(packs[0]).toBe('default')
     expect(new Set(packs.slice(1)).size).toBe(3)
@@ -188,7 +192,7 @@ describe('语音包预加载清单', () => {
   it('按桌只取实际用到的 AI 声线（去重、不含本家默认声线）', () => {
     expect(tableAiVoicePacks(['吉州薄酥', '吉水腐竹', '永新狗肉', '峡江米粉'])).toEqual(['female', 'uncle', 'youth'])
     // 同桌撞声让位后取让位结果：三位都是 grandma → 只预加载 grandma / grandpa / female
-    expect(tableAiVoicePacks(['吉州薄酥', '九江茶饼', '马来西亚椰浆饭', '瓦罐汤'])).toEqual(['grandma', 'grandpa', 'female'])
+    expect(tableAiVoicePacks(['吉州薄酥', '九江茶饼', '马来西亚椰浆饭', '江西瓦罐汤'])).toEqual(['grandma', 'grandpa', 'female'])
     // 空名单 / 只有本家：按座位兜底三家，正好三套不重复
     expect(tableAiVoicePacks([])).toEqual(['female', 'uncle', 'youth'])
     expect(tableAiVoicePacks(['吉州薄酥'])).toEqual(['female', 'uncle', 'youth'])

@@ -138,12 +138,46 @@ describe('进度规范化与旧存档迁移', () => {
   })
 
   it('读档不重洗：合法的 rivalPool 原样保留（全国/世界抽签结果固定）', () => {
-    const pool = ['北京烤鸭', '天津麻花', '驴肉火烧', '刀削面', '烤全羊', '老边饺子', '延边冷面', '锅包肉', '生煎包', '大闸蟹', '青原土鸡']
+    const pool = ['北京烤鸭', '天津麻花', '河北驴肉火烧', '山西刀削面', '内蒙古烤全羊', '辽宁老边饺子', '吉林延边冷面', '黑龙江锅包肉', '上海生煎包', '江苏大闸蟹', '青原土鸡']
     const p = normalizeProgression({
       region: 'china', rivalPool: pool, seeds: { china: 'qingyuan' },
       highestRegion: 'china', unlockedRegions: ['jian', 'jiangxi', 'china'], unlockedCharacters: [],
     })
     expect(p.rivalPool).toEqual(pool)
+  })
+
+  it('全国旧角色名读档时自动补全地名：对手池与最终排名快照都迁移成带地名的新名', () => {
+    const oldPool = [
+      '驴肉火烧', '刀削面', '烤全羊', '老边饺子', '延边冷面', '锅包肉',
+      '生煎包', '大闸蟹', '西湖醋鱼', '臭鳜鱼', '佛跳墙',
+    ]
+    const p = normalizeProgression({
+      region: 'china',
+      rivalPool: oldPool,
+      seeds: { china: 'jx-nanchang' },
+      highestRegion: 'china',
+      unlockedRegions: ['jian', 'jiangxi', 'china'],
+      unlockedCharacters: [],
+    }, { characterId: 'jizhou', random: seededRandom(7) })
+    expect(p.rivalPool).toEqual([
+      '河北驴肉火烧', '山西刀削面', '内蒙古烤全羊', '辽宁老边饺子', '吉林延边冷面', '黑龙江锅包肉',
+      '上海生煎包', '江苏大闸蟹', '浙江西湖醋鱼', '安徽臭鳜鱼', '福建佛跳墙',
+    ])
+    const snap = normalizeLastSeason({
+      region: 'china',
+      season: 1,
+      nextRegion: 'world',
+      transition: 'promoted',
+      humanRank: 1,
+      champion: true,
+      at: 10,
+      standings: [
+        { rank: 1, name: '吉州薄酥', isHuman: true, state: 'finalist', balance: 1200, banked: 0, total: 1200, rounds: 10, averageNet: 20, inPromotionZone: true },
+        { rank: 2, name: '老边饺子', isHuman: false, state: 'finalist', balance: 1000, banked: 100, total: 1100, rounds: 10, averageNet: 10, inPromotionZone: true },
+        { rank: 3, name: '港式鸡蛋仔', isHuman: false, state: 'defeated', balance: 900, banked: 0, total: 900, rounds: 9, averageNet: -11.11, inPromotionZone: false },
+      ],
+    })
+    expect(snap?.standings.map((row) => row.name)).toEqual(['吉州薄酥', '辽宁老边饺子', '香港鸡蛋仔'])
   })
 })
 

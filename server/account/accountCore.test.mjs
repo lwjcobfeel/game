@@ -903,3 +903,52 @@ test('regionFinals stores the latest final snapshot per region, drops mismatched
   assert.deepEqual(Object.keys(legacy.body.profile.progression.regionFinals), ['jiangxi'])
   assert.equal(legacy.body.profile.progression.regionFinals.jiangxi.at, 1700000001000)
 })
+
+test('legacy national character names are canonicalized to place-prefixed names when saving', async () => {
+  const { service } = await makeService()
+  const reg = await service.register({ username: '旧国名迁移', password: 'abcd1234' })
+  const base = reg.body.profile
+  const oldPool = [
+    '驴肉火烧', '刀削面', '烤全羊', '老边饺子', '延边冷面', '锅包肉',
+    '生煎包', '大闸蟹', '西湖醋鱼', '臭鳜鱼', '佛跳墙',
+  ]
+  const snap = {
+    region: 'china',
+    season: 1,
+    nextRegion: 'world',
+    transition: 'promoted',
+    humanRank: 1,
+    champion: true,
+    at: 1700000000000,
+    standings: [
+      { rank: 1, name: '吉州薄酥', isHuman: true, state: 'finalist', balance: 1200, banked: 0, total: 1200, rounds: 10, averageNet: 20 },
+      { rank: 2, name: '老边饺子', isHuman: false, state: 'finalist', balance: 1000, banked: 100, total: 1100, rounds: 10, averageNet: 10 },
+    ],
+  }
+  const saved = service.saveProfile('旧国名迁移', base.rev, {
+    balance: 1000,
+    characterId: 'jizhou',
+    baseAmount: 1,
+    stats: base.stats,
+    savedMatch: null,
+    progression: {
+      ...base.progression,
+      region: 'china',
+      highestRegion: 'china',
+      unlockedRegions: ['jian', 'jiangxi', 'china'],
+      unlockedCharacters: [...base.progression.unlockedCharacters, 'cn-beijing'],
+      seeds: { ...base.progression.seeds, china: 'jx-nanchang' },
+      rivalPool: oldPool,
+      lastSeason: snap,
+      regionFinals: { china: snap },
+    },
+  })
+  assert.equal(saved.status, 200)
+  const progression = saved.body.profile.progression
+  assert.deepEqual(progression.rivalPool, [
+    '河北驴肉火烧', '山西刀削面', '内蒙古烤全羊', '辽宁老边饺子', '吉林延边冷面', '黑龙江锅包肉',
+    '上海生煎包', '江苏大闸蟹', '浙江西湖醋鱼', '安徽臭鳜鱼', '福建佛跳墙',
+  ])
+  assert.deepEqual(progression.lastSeason.standings.map((row) => row.name), ['吉州薄酥', '辽宁老边饺子'])
+  assert.deepEqual(progression.regionFinals.china.standings.map((row) => row.name), ['吉州薄酥', '辽宁老边饺子'])
+})

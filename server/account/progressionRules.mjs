@@ -8,6 +8,7 @@ import {
   JIAN_CHARACTER_IDS,
   REGION_IDS,
   REGION_RIVAL_COUNT,
+  canonicalCharacterName,
 } from './characterCatalog.mjs'
 
 const CHAMPIONSHIP_ZERO = { jian: 0, jiangxi: 0, china: 0, world: 0 }
@@ -146,7 +147,7 @@ function asAverageNet(value) {
 
 function sanitizeSeasonFinalRow(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
-  const name = typeof raw.name === 'string' ? raw.name.trim() : ''
+  const name = canonicalCharacterName(raw.name)
   if (!name || !CHARACTER_BY_NAME.has(name)) return null
   if (!SEASON_FINAL_STATES.includes(raw.state)) return null
   const state = raw.state
@@ -266,7 +267,7 @@ export function normalizeProgressionSnapshot(raw, { characterId = '', clears = 0
 
   const expected = REGION_RIVAL_COUNT[region] ?? 11
   const rawPool = Array.isArray(raw.rivalPool)
-    ? raw.rivalPool.filter((name) => typeof name === 'string' && CHARACTER_BY_NAME.has(name))
+    ? raw.rivalPool.map((name) => canonicalCharacterName(name)).filter((name) => CHARACTER_BY_NAME.has(name))
     : []
   const uniquePool = [...new Set(rawPool)].filter((name) => name !== humanName)
   const validPool = uniquePool.length >= expected

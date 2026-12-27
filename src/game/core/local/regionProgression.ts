@@ -16,6 +16,7 @@ import {
   REGION_IDS,
   REGIONS,
   WORLD_CHARACTERS,
+  canonicalCharacterName,
   characterById,
   characterByName,
   rivalCharactersForRegion,
@@ -278,7 +279,7 @@ function asAverageNet(value: unknown): number | null {
 function sanitizeSeasonFinalRow(raw: unknown): SeasonFinalStanding | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const source = raw as Record<string, unknown>
-  const name = typeof source.name === 'string' ? source.name.trim() : ''
+  const name = canonicalCharacterName(typeof source.name === 'string' ? source.name : '')
   if (!name || !characterByName(name)) return null
   const state = SEASON_FINAL_STATES.includes(source.state as SeasonFinalRowState)
     ? source.state as SeasonFinalRowState
@@ -417,7 +418,7 @@ export function buildSeasonFinalSnapshot(params: {
     .filter(({ rank }) => Number.isFinite(rank) && rank >= 1 && rank <= 4)
     .sort((a, b) => a.rank - b.rank)
   for (const { item, rank } of finalistInputs) {
-    const name = typeof item.name === 'string' ? item.name.trim() : ''
+    const name = canonicalCharacterName(typeof item.name === 'string' ? item.name : '')
     if (!characterByName(name) || seen.has(name)) continue
     seen.add(name)
     const balance = asSignedInt(item.balance)
@@ -444,7 +445,7 @@ export function buildSeasonFinalSnapshot(params: {
 
   const eliminated: SeasonFinalStanding[] = []
   for (const item of params.eliminated ?? []) {
-    const name = typeof item.name === 'string' ? item.name.trim() : ''
+    const name = canonicalCharacterName(typeof item.name === 'string' ? item.name : '')
     if (!name || !characterByName(name) || seen.has(name)) continue
     seen.add(name)
     const balance = asSignedInt(item.balance)
@@ -479,7 +480,7 @@ export function buildSeasonFinalSnapshot(params: {
   const pool = params.pool ?? params.progression.rivalPool
   const unused: SeasonFinalStanding[] = []
   for (const rawName of pool) {
-    const name = typeof rawName === 'string' ? rawName.trim() : ''
+    const name = canonicalCharacterName(typeof rawName === 'string' ? rawName : '')
     if (!name || !characterByName(name) || seen.has(name)) continue
     seen.add(name)
     unused.push({
@@ -569,7 +570,10 @@ export function normalizeProgression(
   }
   if (humanCharacterId && characterById(humanCharacterId)) unlockedSet.add(humanCharacterId)
   const rawPool = Array.isArray(source.rivalPool)
-    ? source.rivalPool.filter((name): name is string => typeof name === 'string' && Boolean(characterByName(name)))
+    ? source.rivalPool
+      .filter((name): name is string => typeof name === 'string')
+      .map((name) => canonicalCharacterName(name))
+      .filter((name) => Boolean(characterByName(name)))
     : []
   const uniquePool = [...new Set(rawPool)]
   const humanName = humanNameOf(humanCharacterId)
@@ -641,7 +645,7 @@ export function defeatedByStandings<T extends { name: string; isHuman?: boolean;
 ): string[] {
   return standings
     .filter((item) => !item.isHuman && item.rank > humanRank)
-    .map((item) => item.name)
+    .map((item) => canonicalCharacterName(item.name))
 }
 
 export type SeasonTransition = 'promoted' | 'stayed' | 'world-champion' | 'world-defended' | 'world-relegated' | 'relegated'

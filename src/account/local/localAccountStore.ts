@@ -5,7 +5,7 @@
 // 旧版（纯本地）账号数据在首次登录/启动时自动迁移上云。
 import { computed, ref, type ComputedRef } from 'vue'
 import type { RoundResult } from '../../game/core/contracts/gamePort'
-import { characterById, type RegionId, type TableCharacter } from '../../game/core/local/tableCharacters'
+import { canonicalCharacterName, characterById, type RegionId, type TableCharacter } from '../../game/core/local/tableCharacters'
 import {
   DEFAULT_BASE_AMOUNT,
   isBroke,
@@ -413,7 +413,7 @@ function normalizeEliminatedRivals(raw: unknown): SavedEliminatedRival[] {
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue
     const record = item as { name?: unknown; total?: unknown; balance?: unknown; banked?: unknown; rounds?: unknown }
-    const name = typeof record.name === 'string' ? record.name.trim() : ''
+    const name = canonicalCharacterName(typeof record.name === 'string' ? record.name : '')
     const value = Number(record.total)
     if (!name || !Number.isFinite(value)) continue
     if (list.some((entry) => entry.name === name)) continue
@@ -448,8 +448,8 @@ function normalizeSavedMatch(saved: Partial<SavedLocalMatch> | null | undefined)
     const value = Number(bankedRaw[index])
     return Number.isFinite(value) ? Math.min(1e9, Math.max(0, Math.round(value))) : 0
   })
-  const rivalNames = normalizeStringList(saved.rivalNames)
-  const usedRivalNames = normalizeStringList(saved.usedRivalNames)
+  const rivalNames = normalizeStringList(saved.rivalNames).map(canonicalCharacterName)
+  const usedRivalNames = normalizeStringList(saved.usedRivalNames).map(canonicalCharacterName)
   const eliminated = normalizeEliminatedRivals(saved.eliminated)
   // 旧存档缺少出场局数：用已打到第几局（round - 1）近似估算，保证场均排名不除以 0、四家同分母。
   const rawRoundsPlayed = Array.isArray(saved.roundsPlayed) ? saved.roundsPlayed : null

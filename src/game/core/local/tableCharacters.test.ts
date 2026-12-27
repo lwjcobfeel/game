@@ -3,8 +3,10 @@ import {
   CHARACTERS_BY_REGION,
   DEFAULT_CHARACTER,
   INITIAL_UNLOCKED_CHARACTER_IDS,
+  LEGACY_CHARACTER_NAMES,
   RIVAL_CHARACTER_NAMES,
   TABLE_CHARACTERS,
+  canonicalCharacterName,
   characterAvatarById,
   characterAvatarByName,
   characterById,
@@ -64,5 +66,25 @@ describe('四赛区 87 个角色', () => {
     expect(characterByName('')).toBeUndefined()
     expect(characterAvatarById('nope')).toBeUndefined()
     expect(characterAvatarByName('不存在')).toBeUndefined()
+  })
+
+  it('全国赛区 34 个角色名全部带省级行政区地名，补名前旧名按别名兼容', () => {
+    expect(CHARACTERS_BY_REGION.china.map((character) => character.name)).toEqual([
+      '北京烤鸭', '天津麻花', '河北驴肉火烧', '山西刀削面', '内蒙古烤全羊', '辽宁老边饺子',
+      '吉林延边冷面', '黑龙江锅包肉', '上海生煎包', '江苏大闸蟹', '浙江西湖醋鱼', '安徽臭鳜鱼',
+      '福建佛跳墙', '江西瓦罐汤', '山东煎饼卷大葱', '河南烩面', '湖北热干面', '湖南臭豆腐',
+      '广东虾饺', '广西螺蛳粉', '海南文昌鸡', '重庆火锅', '四川麻婆豆腐', '贵州酸汤鱼',
+      '云南过桥米线', '西藏酥油茶', '陕西肉夹馍', '甘肃兰州牛肉面', '青海酿皮', '宁夏手抓羊肉',
+      '新疆大盘鸡', '香港鸡蛋仔', '澳门葡式蛋挞', '台湾凤梨酥',
+    ])
+    expect(canonicalCharacterName(' 驴肉火烧 ')).toBe('河北驴肉火烧')
+    expect(canonicalCharacterName('港式鸡蛋仔')).toBe('香港鸡蛋仔')
+    expect(canonicalCharacterName('北京烤鸭')).toBe('北京烤鸭')
+    expect(Object.keys(LEGACY_CHARACTER_NAMES)).toHaveLength(31)
+    for (const [oldName, newName] of Object.entries(LEGACY_CHARACTER_NAMES)) {
+      expect(characterByName(oldName)?.name).toBe(newName)
+      expect(characterByName(oldName)?.id).toBe(characterByName(newName)?.id)
+      expect(characterAvatarByName(oldName)).toBe(characterAvatarByName(newName))
+    }
   })
 })

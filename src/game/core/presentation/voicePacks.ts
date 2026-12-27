@@ -81,38 +81,38 @@ export const CHARACTER_VOICE_PACKS: Readonly<Record<string, AiVoicePackId>> = {
   // 全国赛区（34）
   北京烤鸭: 'boss',
   天津麻花: 'tianjin',
-  驴肉火烧: 'tianjin',
-  刀削面: 'uncle',
-  烤全羊: 'boss',
-  老边饺子: 'dongbei',
-  延边冷面: 'dongbei',
-  锅包肉: 'dongbei',
-  生煎包: 'uncle',
-  大闸蟹: 'boss',
-  西湖醋鱼: 'female',
-  臭鳜鱼: 'grandpa',
-  佛跳墙: 'boss',
-  瓦罐汤: 'grandma',
-  煎饼卷大葱: 'youth',
-  烩面: 'uncle',
-  热干面: 'aunt',
-  臭豆腐: 'uncle',
-  虾饺: 'cantonese',
-  螺蛳粉: 'girl',
-  文昌鸡: 'female',
+  河北驴肉火烧: 'tianjin',
+  山西刀削面: 'uncle',
+  内蒙古烤全羊: 'boss',
+  辽宁老边饺子: 'dongbei',
+  吉林延边冷面: 'dongbei',
+  黑龙江锅包肉: 'dongbei',
+  上海生煎包: 'uncle',
+  江苏大闸蟹: 'boss',
+  浙江西湖醋鱼: 'female',
+  安徽臭鳜鱼: 'grandpa',
+  福建佛跳墙: 'boss',
+  江西瓦罐汤: 'grandma',
+  山东煎饼卷大葱: 'youth',
+  河南烩面: 'uncle',
+  湖北热干面: 'aunt',
+  湖南臭豆腐: 'uncle',
+  广东虾饺: 'cantonese',
+  广西螺蛳粉: 'girl',
+  海南文昌鸡: 'female',
   重庆火锅: 'sichuan',
-  麻婆豆腐: 'sichuan',
-  酸汤鱼: 'sichuan',
-  过桥米线: 'sichuan',
-  酥油茶: 'grandpa',
-  肉夹馍: 'youth',
-  兰州牛肉面: 'boss',
-  酿皮: 'girl',
-  手抓羊肉: 'uncle',
-  大盘鸡: 'boss',
-  港式鸡蛋仔: 'cantonese',
-  葡式蛋挞: 'cantonese',
-  台式凤梨酥: 'girl',
+  四川麻婆豆腐: 'sichuan',
+  贵州酸汤鱼: 'sichuan',
+  云南过桥米线: 'sichuan',
+  西藏酥油茶: 'grandpa',
+  陕西肉夹馍: 'youth',
+  甘肃兰州牛肉面: 'boss',
+  青海酿皮: 'girl',
+  宁夏手抓羊肉: 'uncle',
+  新疆大盘鸡: 'boss',
+  香港鸡蛋仔: 'cantonese',
+  澳门葡式蛋挞: 'cantonese',
+  台湾凤梨酥: 'girl',
   // 世界赛区（30）
   日本寿司: 'boss',
   韩国泡菜: 'aunt',
@@ -163,9 +163,10 @@ function hashedVoicePack(name: string): AiVoicePackId {
   return AI_VOICE_PACKS[(hash >>> 0) % AI_VOICE_PACKS.length]
 }
 
-/** 角色固定声线：覆盖表优先，其次手工映射，未收录角色名走稳定哈希。 */
+/** 角色固定声线：覆盖表优先，其次手工映射，未收录角色名走稳定哈希（旧名先按别名归到现用名）。 */
 export function voicePackForCharacter(name: string): AiVoicePackId {
-  const key = name.trim()
+  const raw = name.trim()
+  const key = characterByName(raw)?.name ?? raw
   return CHARACTER_VOICE_OVERRIDES[key] ?? CHARACTER_VOICE_PACKS[key] ?? hashedVoicePack(key)
 }
 

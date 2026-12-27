@@ -355,6 +355,25 @@ describe('localAccountStore（云端账号）', () => {
     await reloaded.ready
   })
 
+  it('savedMatch 里的全国旧角色名读档时自动补全地名（在座 / 已用 / 已淘汰名单）', async () => {
+    const fake = createFakeCloudApi()
+    const storage = memoryStorage()
+    const store = makeStore(storage, fake)
+    await store.register('旧国名册', '1234')
+    store.saveMatchProgress(savedMatch({
+      rivalNames: ['驴肉火烧', '刀削面', '老边饺子'],
+      usedRivalNames: ['驴肉火烧', '刀削面', '老边饺子', '港式鸡蛋仔'],
+      eliminated: [{ name: '锅包肉', total: -100 }],
+    }))
+    const reloaded = makeStore(storage, fake)
+    expect(reloaded.current.value?.savedMatch).toMatchObject({
+      rivalNames: ['河北驴肉火烧', '山西刀削面', '辽宁老边饺子'],
+      usedRivalNames: ['河北驴肉火烧', '山西刀削面', '辽宁老边饺子', '香港鸡蛋仔'],
+      eliminated: [{ name: '黑龙江锅包肉', total: -100 }],
+    })
+    await reloaded.ready
+  })
+
   it('keeps each account separate across logins on the same device', async () => {
     const fake = createFakeCloudApi()
     const storage = memoryStorage()
