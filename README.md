@@ -260,6 +260,6 @@ ssh nas 'cd /srv/jianmahjong && ./rebuild.sh'
 - `public/audio/voices/{female,uncle,youth,aunt,boss,girl,grandma,grandpa}/` 是八套普通话 AI 人声（年轻女声 / 大叔 / 青年男声 / 热心大姐 / 沉稳大哥 / 俏皮妹子 / 慈祥奶奶 / 老牌友爷爷），`public/audio/voices/{dongbei,sichuan,tianjin,cantonese}/` 是四套方言声线（东北话 / 四川话 / 天津话 / 粤语），每套 34 个牌名加吃/碰/杠/胡/自摸共 39 个 mp3；本家沿用 `public/audio/` 默认男声。
 - 声线映射集中在 `src/game/core/presentation/voicePacks.ts`：87 个角色按食材气质与地域手工映射到十二套声线（`CHARACTER_VOICE_PACKS`，其中四套方言 `DIALECT_VOICE_PACKS` 只分给对应地域的角色：东北菜→dongbei、天津与河北→tianjin、川渝黔滇→sichuan、粤港澳→cantonese，吉安/江西与其余角色保持普通话人声），本家固定默认男声；同一桌三家 AI 若撞声，按座位顺序让位到本桌未占用的声线（`voicePacksForTable`），保证桌上听感不重复。未收录名字回退按座位分配；想单独调整某个角色的声线，在 `CHARACTER_VOICE_OVERRIDES` 里加一条即可。十二套语音（468 条）仍纳入静态资源缓存清单，但在清单里标记为 `deferred`（`scripts/gameAssetManifest.mjs`）：启动进度条只等非语音资源（约 5.4MB），进入大厅 2 秒后由 `gameAssets.preloadDeferred` 在后台下载进缓存，不阻塞进场；牌桌播放仍按桌预加载（`tableAiVoicePacks` / `preloadTableVoices`，只加载本桌 3 套），未加载到的走网络回退。
 
-示例头像由 [DiceBear Adventurer](https://www.dicebear.com/styles/adventurer/) 生成，原始设计作者为 Lisa Wischofsky，采用 CC BY 4.0 许可。其他素材版权归各自作者/项目所有。
+游戏内头像（`public/avatars/*.webp`：87 个角色专属头像，以及复用作座位兜底的吉安角色头像）均为本项目自制素材。其他素材版权归各自作者/项目所有。
 
 项目代码许可见 [LICENSE](./LICENSE)。
