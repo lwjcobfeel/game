@@ -1,0 +1,41 @@
+name: 问题反馈
+description: 报告一个 bug 或使用问题
+title: "[问题] "
+body:
+  - type: markdown
+    attributes:
+      value: 感谢反馈！请尽量按下面几项填写，方便定位。
+  - type: textarea
+    id: what
+    attributes:
+      label: 问题描述
+      description: 发生了什么、你期望的结果是什么
+      placeholder: 例如：点「开始游戏」后页面黑屏
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 从打开页面到出问题，按顺序写
+      placeholder: |
+        1. 打开……
+        2. 点击……
+        3. ……
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: 浏览器版本
+      description: 例如 Chrome 131 / Edge 131 / iOS Safari 18
+      placeholder: Chrome 131，Windows 11
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: 其他说明
+      description: 截图、报错信息、网络环境等（可选）
+    validations:
+      required: false
