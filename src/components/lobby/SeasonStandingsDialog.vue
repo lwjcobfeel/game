@@ -1,14 +1,17 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
+import SeasonFinalBoard from './SeasonFinalBoard.vue'
 import { localAccountStore } from '../../account/local/localAccountStore'
 import {
   REGIONS,
+  REGION_IDS,
   characterAvatarByName,
   characterById,
   type RegionId,
 } from '../../game/core/local/tableCharacters'
 import { buildSeasonStandings, type SeasonStandingRow } from '../../game/core/local/seasonStandings'
 import { startingBalance } from '../../game/core/local/tableMoney'
+import type { SeasonFinalSnapshot } from '../../game/core/local/regionProgression'
 
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ close: [] }>()
@@ -31,6 +34,63 @@ const humanName = computed(() => characterById(profile.value?.characterId)?.name
 const saved = computed(() => profile.value?.savedMatch ?? null)
 const broke = computed(() => Boolean(profile.value) && (profile.value?.balance ?? 0) < 1)
 const started = computed(() => Boolean(saved.value) && !broke.value)
+
+const unlockedRegions = computed<RegionId[]>(() => profile.value?.progression.unlockedRegions ?? [])
+const regionFinals = computed<Partial<Record<RegionId, SeasonFinalSnapshot>>>(() => profile.value?.progression.regionFinals ?? {})
+
+/** 该赛区最近一次完赛的最终排名（旧档尚未迁移时回退到 lastSeason）。 */
+function finalOf(id: RegionId): SeasonFinalSnapshot | null {
+  const stored = regionFinals.value[id]
+  if (stored) return stored
+  const legacy = profile.value?.progression.lastSeason
+  return legacy && legacy.region === id ? legacy : null
+}
+
+const selectedRegion = ref<RegionId>(region.value)
+const showLiveFinal = ref(false)
+const isLiveRegion = computed(() => selectedRegion.value === region.value)
+const selectedFinal = computed(() => finalOf(selectedRegion.value))
+const selectedReached = computed(() => unlockedRegions.value.includes(selectedRegion.value) || selectedRegion.value === 'jian')
+const currentRegionFinal = computed(() => finalOf(region.value))
+
+watch(() => props.open, (open) => {
+  if (open) {
+    selectedRegion.value = region.value
+    showLiveFinal.value = false
+  }
+})
+
+function selectRegion(id: RegionId) {
+  selectedRegion.value = id
+  showLiveFinal.value = false
+}
+
+interface RegionTab {
+  id: RegionId
+  label: string
+  status: 'live' | 'done' | 'pending' | 'locked'
+  statusText: string
+}
+
+const regionTabs = computed<RegionTab[]>(() => REGION_IDS.map((id) => {
+  const snap = finalOf(id)
+  if (id === region.value) return { id, label: REGIONS[id].label, status: 'live', statusText: '进行中' }
+  if (snap) return { id, label: REGIONS[id].label, status: 'done', statusText: '已完赛' }
+  const reached = unlockedRegions.value.includes(id)
+  return reached
+    ? { id, label: REGIONS[id].label, status: 'pending', statusText: '暂无记录' }
+    : { id, label: REGIONS[id].label, status: 'locked', statusText: '未到达' }
+}))
+
+const headerSub = computed(() => {
+  if (isLiveRegion.value) {
+    return `${regionMeta.value.name} · 第 ${cycle.value} 季 · 本家 + ${rivalCount.value} 位对手`
+  }
+  const snap = selectedFinal.value
+  const name = REGIONS[selectedRegion.value].name
+  if (snap) return `${name} · 第 ${snap.season} 季 · 已完赛最终排名`
+  return `${name} · 暂无最终排名`
+})
 
 const rows = computed<SeasonStandingRow[]>(() => {
   const value = profile.value
@@ -58,6 +118,20 @@ const zoneHint = computed(() => {
   return next ? `前 2 名晋级${REGIONS[next].name}` : '前 2 名卫冕世界冠军'
 })
 const zoneBadge = computed(() => (region.value === 'world' ? '卫冕区' : '晋级区'))
+
+/** 完赛流转结果短文案（用于大厅内「上次完赛」提醒）。 */
+function outcomeText(snap: SeasonFinalSnapshot): string {
+  const nextName = REGIONS[snap.nextRegion].name
+  switch (snap.transition) {
+    case 'promoted': return `晋级${nextName}`
+    case 'stayed': return `留在${REGIONS[snap.region].name}`
+    case 'world-champion': return '世界冠军'
+    case 'world-defended': return '卫冕成功'
+    case 'world-relegated': return `降回${nextName}`
+    case 'relegated': return `降级${nextName}`
+    default: return ''
+  }
+}
 
 function avatarOf(name: string): string {
   return characterAvatarByName(name) ?? ''
@@ -116,55 +190,92 @@ function formatAverage(value: number | null): string {
         <div>
           <p class="st-eyebrow">SEASON STANDINGS</p>
           <h2>赛区排名</h2>
-          <p class="st-sub">{{ regionMeta.name }}赛区 · 第 {{ cycle }} 季 · 本家 + {{ rivalCount }} 位对手</p>
+          <p class="st-sub" data-testid="standings-sub">{{ headerSub }}</p>
         </div>
         <button type="button" class="st-close" data-testid="standings-close" aria-label="关闭赛区排名" @click="emit('close')">×</button>
       </header>
 
-      <div class="st-summary" data-testid="standings-summary">
-        <span>我的名次 <b data-testid="standings-human-rank">{{ started && humanRow?.rank ? `第 ${humanRow.rank} 名` : '—' }}</b></span>
-        <span>场均净收益 <b data-testid="standings-human-average" :class="{ 'st-neg': (humanRow?.averageNet ?? 0) < 0 }">{{ formatAverage(humanRow?.averageNet ?? null) }}</b> 元/局</span>
-        <span class="st-formula">（总资产 {{ humanRow?.total ?? 0 }} − 起始 {{ seatBalance }}）÷ 出场 {{ humanRow?.rounds ?? 0 }} 局</span>
-        <span class="st-zone">{{ zoneHint }}</span>
-      </div>
-
-      <p v-if="broke" class="st-note st-note-warn">已破产：重新开始新赛季后，才按新一季的场均净收益重新排名。</p>
-      <p v-else-if="!started" class="st-note">本赛季还没开局：开局后每打完一局，这里会按「场均净收益」实时更新名次。</p>
-      <p v-else class="st-note">按「场均净收益 =（总资产 − 起始资金 {{ seatBalance }}）÷ 出场局数」排名，总资产 = 桌上余额 + 存入；已淘汰的对手定格在出局当局的金额与出场局数（亏损按负数计，旧记录没记局数的标注未记录、排在后面不占名次），未上场的暂不参与名次。</p>
-
-      <ol class="st-list" data-testid="standings-list">
-        <li
-          v-for="(row, index) in rows"
-          :key="row.name"
-          class="st-row"
-          :class="{
-            promo: row.inPromotionZone,
-            mine: row.state === 'human',
-            waiting: row.state === 'waiting',
-            defeated: row.state === 'defeated',
-          }"
-          :data-testid="row.rank ? `standings-row-${row.rank}` : `standings-waiting-${index}`"
-          :data-state="row.state"
+      <nav class="st-tabs" role="tablist" aria-label="四大赛区">
+        <button
+          v-for="tab in regionTabs"
+          :key="tab.id"
+          type="button"
+          role="tab"
+          class="st-tab"
+          :class="[tab.status, { active: selectedRegion === tab.id }]"
+          :aria-selected="selectedRegion === tab.id"
+          :data-testid="`standings-tab-${tab.id}`"
+          @click="selectRegion(tab.id)"
         >
-          <span class="st-rank">{{ row.rank ?? '—' }}</span>
-          <img v-if="avatarOf(row.name)" class="st-avatar" :src="avatarOf(row.name)" alt="" aria-hidden="true" loading="lazy">
-          <span v-else class="st-avatar st-avatar-empty" aria-hidden="true">{{ row.name.slice(0, 1) }}</span>
-          <span class="st-who" :title="detailTitle(row)">
-            <strong>
-              {{ row.name }}
-              <em v-if="row.state === 'human'" class="st-me">我</em>
-              <i v-if="row.inPromotionZone" class="st-promo">{{ zoneBadge }}</i>
-            </strong>
-            <small>{{ stateLabel(row) }} · {{ detailText(row) }}</small>
-          </span>
-          <span class="st-total" :class="{ negative: (row.averageNet ?? 0) < 0 }">
-            <template v-if="row.averageNet !== null">
-              <b>{{ formatAverage(row.averageNet) }}</b><small>元/局</small>
-            </template>
-            <small v-else class="st-waiting-label">{{ row.state === 'waiting' ? '未上场' : '未记录' }}</small>
-          </span>
-        </li>
-      </ol>
+          <b>{{ tab.label }}</b>
+          <small>{{ tab.statusText }}</small>
+        </button>
+      </nav>
+
+      <template v-if="isLiveRegion && !showLiveFinal">
+        <div class="st-summary" data-testid="standings-summary">
+          <span>我的名次 <b data-testid="standings-human-rank">{{ started && humanRow?.rank ? `第 ${humanRow.rank} 名` : '—' }}</b></span>
+          <span>场均净收益 <b data-testid="standings-human-average" :class="{ 'st-neg': (humanRow?.averageNet ?? 0) < 0 }">{{ formatAverage(humanRow?.averageNet ?? null) }}</b> 元/局</span>
+          <span class="st-formula">（总资产 {{ humanRow?.total ?? 0 }} − 起始 {{ seatBalance }}）÷ 出场 {{ humanRow?.rounds ?? 0 }} 局</span>
+          <span class="st-zone">{{ zoneHint }}</span>
+        </div>
+
+        <p v-if="broke" class="st-note st-note-warn">已破产：重新开始新赛季后，才按新一季的场均净收益重新排名。</p>
+        <p v-else-if="!started" class="st-note">本赛季还没开局：开局后每打完一局，这里会按「场均净收益」实时更新名次。</p>
+        <p v-else class="st-note">按「场均净收益 =（总资产 − 起始资金 {{ seatBalance }}）÷ 出场局数」排名，总资产 = 桌上余额 + 存入；已淘汰的对手定格在出局当局的金额与出场局数（亏损按负数计，旧记录没记局数的标注未记录、排在后面不占名次），未上场的暂不参与名次。</p>
+
+        <p v-if="currentRegionFinal" class="st-prev-final" data-testid="standings-current-final-hint">
+          <span>该赛区上次完赛：第 {{ currentRegionFinal.season }} 季 · 第 {{ currentRegionFinal.humanRank }} 名 · {{ outcomeText(currentRegionFinal) }}（重打结算后以最新为准）</span>
+          <button type="button" data-testid="standings-current-final-link" @click="showLiveFinal = true">查看上次最终排名</button>
+        </p>
+
+        <ol class="st-list" data-testid="standings-list">
+          <li
+            v-for="(row, index) in rows"
+            :key="row.name"
+            class="st-row"
+            :class="{
+              promo: row.inPromotionZone,
+              mine: row.state === 'human',
+              waiting: row.state === 'waiting',
+              defeated: row.state === 'defeated',
+            }"
+            :data-testid="row.rank ? `standings-row-${row.rank}` : `standings-waiting-${index}`"
+            :data-state="row.state"
+          >
+            <span class="st-rank">{{ row.rank ?? '—' }}</span>
+            <img v-if="avatarOf(row.name)" class="st-avatar" :src="avatarOf(row.name)" alt="" aria-hidden="true" loading="lazy">
+            <span v-else class="st-avatar st-avatar-empty" aria-hidden="true">{{ row.name.slice(0, 1) }}</span>
+            <span class="st-who" :title="detailTitle(row)">
+              <strong>
+                {{ row.name }}
+                <em v-if="row.state === 'human'" class="st-me">我</em>
+                <i v-if="row.inPromotionZone" class="st-promo">{{ zoneBadge }}</i>
+              </strong>
+              <small>{{ stateLabel(row) }} · {{ detailText(row) }}</small>
+            </span>
+            <span class="st-total" :class="{ negative: (row.averageNet ?? 0) < 0 }">
+              <template v-if="row.averageNet !== null">
+                <b>{{ formatAverage(row.averageNet) }}</b><small>元/局</small>
+              </template>
+              <small v-else class="st-waiting-label">{{ row.state === 'waiting' ? '未上场' : '未记录' }}</small>
+            </span>
+          </li>
+        </ol>
+      </template>
+
+      <template v-else-if="selectedFinal">
+        <p v-if="isLiveRegion" class="st-prev-final">
+          <button type="button" data-testid="standings-back-live" @click="showLiveFinal = false">← 返回本赛季进行的排名</button>
+        </p>
+        <SeasonFinalBoard :snapshot="selectedFinal" />
+      </template>
+
+      <div v-else class="st-empty" data-testid="standings-empty">
+        <strong>{{ REGIONS[selectedRegion].name }} · 暂无最终排名</strong>
+        <p v-if="!selectedReached">尚未到达该赛区；完成上一级赛区并取得前 2 名即可晋级。</p>
+        <p v-else>该赛区在旧版本已完赛，当时未保留最终排名；之后在该赛区再完成一季，会记录最新结果。</p>
+      </div>
     </section>
   </div>
   </Teleport>
@@ -199,12 +310,56 @@ function formatAverage(value: number | null): string {
 .st-sub { margin: 4px 0 0; color: #a9bcae; font-size: 12px; line-height: 1.5; }
 .st-close { flex: 0 0 auto; width: 34px; height: 34px; border: 1px solid rgba(213, 171, 84, .4); border-radius: 8px; background: transparent; color: #e8d4a2; font-size: 20px; line-height: 1; cursor: pointer; }
 .st-close:hover { border-color: #dfbd68; color: #fff2cd; }
+
+.st-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin: 12px 0 9px;
+}
+.st-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 7px 4px 6px;
+  border: 1px solid rgba(213, 171, 84, .22);
+  border-radius: 10px;
+  background: rgba(3, 16, 11, .5);
+  color: #c8d4c8;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color .18s ease, background .18s ease, color .18s ease;
+}
+.st-tab:hover { border-color: rgba(213, 171, 84, .5); color: #f4e7c6; }
+.st-tab b { font-size: 13px; font-weight: 800; letter-spacing: .06em; }
+.st-tab small { color: #8fa298; font-size: 9.5px; line-height: 1.2; }
+.st-tab.live small::before {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-right: 3px;
+  border-radius: 50%;
+  background: #7bd88f;
+  vertical-align: 1px;
+  content: '';
+}
+.st-tab.done small { color: #e6c579; }
+.st-tab.active {
+  border-color: rgba(240, 210, 131, .78);
+  background: linear-gradient(160deg, rgba(76, 90, 48, .74), rgba(8, 30, 21, .9));
+  box-shadow: inset 0 0 0 1px rgba(240, 210, 131, .22), 0 4px 14px rgba(0, 0, 0, .28);
+  color: #fff3d2;
+}
+.st-tab.active small { color: #f0d283; }
+.st-tab.locked { opacity: .68; }
+
 .st-summary {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: 5px 14px;
-  margin: 12px 0 8px;
+  margin: 0 0 8px;
   padding: 8px 12px;
   border: 1px solid rgba(213, 171, 84, .22);
   border-radius: 10px;
@@ -218,6 +373,49 @@ function formatAverage(value: number | null): string {
 .st-zone { margin-left: auto; color: #e9d09a; font-size: 11.5px; }
 .st-note { margin: 0 0 8px; color: #96a89d; font-size: 11.5px; line-height: 1.5; }
 .st-note-warn { color: #ffd0a8; }
+.st-prev-final {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border: 1px dashed rgba(213, 171, 84, .32);
+  border-radius: 9px;
+  background: rgba(3, 16, 11, .4);
+  color: #cbb98d;
+  font-size: 11px;
+  line-height: 1.45;
+}
+.st-prev-final button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #ffd873;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.st-prev-final button:hover { color: #fff2cd; }
+.st-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 28px 16px;
+  border: 1px dashed rgba(213, 171, 84, .28);
+  border-radius: 12px;
+  background: rgba(3, 16, 11, .4);
+  text-align: center;
+}
+.st-empty strong { color: #e8d7ae; font: 800 14px "Noto Serif SC", "Microsoft YaHei", serif; letter-spacing: .05em; }
+.st-empty p { margin: 0; color: #96a89d; font-size: 11.5px; line-height: 1.6; }
+
 .st-list {
   display: flex;
   flex-direction: column;
@@ -309,6 +507,10 @@ function formatAverage(value: number | null): string {
 @media (max-width: 640px) {
   .st-panel { padding: 14px 12px 14px; }
   .st-head h2 { font-size: 19px; }
+  .st-tabs { gap: 5px; margin: 10px 0 8px; }
+  .st-tab { padding: 6px 2px 5px; border-radius: 9px; }
+  .st-tab b { font-size: 12px; }
+  .st-tab small { font-size: 9px; }
   .st-summary { gap: 4px 10px; padding: 7px 10px; font-size: 11.5px; }
   .st-summary b { font-size: 15px; }
   .st-zone { margin-left: 0; }

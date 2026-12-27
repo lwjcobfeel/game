@@ -115,6 +115,7 @@ test('register creates a 1000 元 (1 元场起始资金) / 1 元底注 account w
       relegatedEver: false,
       returnedAfterRelegation: false,
       lastSeason: null,
+      regionFinals: {},
     },
     createdAt: result.body.profile.createdAt,
     lastLoginAt: result.body.profile.lastLoginAt,
@@ -823,4 +824,82 @@ test('lastSeason final standings snapshot is sanitized, persisted with progressi
   assert.equal(savedBad.status, 200)
   assert.equal(savedBad.body.profile.progression.lastSeason, null)
   assert.equal(savedBad.body.profile.progression.region, 'jiangxi')
+})
+
+
+test('regionFinals stores the latest final snapshot per region, drops mismatched keys, and migrates legacy lastSeason', async () => {
+  const { service, store } = await makeService()
+  const reg = await service.register({ username: '四区决赛', password: 'abcd1234' })
+  const base = reg.body.profile
+  const makeSnap = (region, overrides = {}) => ({
+    region,
+    season: 1,
+    nextRegion: region === 'jian' ? 'jiangxi' : 'china',
+    transition: 'promoted',
+    humanRank: 1,
+    champion: true,
+    at: 1700000000000,
+    standings: [
+      { rank: 1, name: '吉州薄酥', isHuman: true, state: 'finalist', balance: 1200, banked: 0, total: 1200, rounds: 10, averageNet: 20, inPromotionZone: true },
+      { rank: 2, name: '青原土鸡', isHuman: false, state: 'finalist', balance: 1000, banked: 100, total: 1100, rounds: 10, averageNet: 10, inPromotionZone: true },
+    ],
+    ...overrides,
+  })
+  const jian = makeSnap('jian')
+  const jiangxi = makeSnap('jiangxi', { season: 1, humanRank: 2, champion: false, at: 1700000001000 })
+  const profileBase = {
+    balance: 1000, characterId: 'jizhou', baseAmount: 1, stats: base.stats, savedMatch: null,
+  }
+  const first = service.saveProfile('四区决赛', base.rev, {
+    ...profileBase,
+    progression: {
+      ...base.progression,
+      regionFinals: {
+        jian,
+        // 键与快照 region 不一致 → 忽略
+        jiangxi: { ...jian, region: 'jian' },
+        world: { ...jian, humanRank: 9 },
+      },
+      lastSeason: jian,
+    },
+  })
+  assert.equal(first.status, 200)
+  assert.deepEqual(Object.keys(first.body.profile.progression.regionFinals), ['jian'])
+  assert.equal(first.body.profile.progression.regionFinals.jian.season, 1)
+  assert.equal(store.getAccount('四区决赛').progression.regionFinals.jian.region, 'jian')
+
+  // 两个赛区都保留；重复完赛（同一赛区新赛季）覆盖为最新
+  const second = service.saveProfile('四区决赛', first.body.profile.rev, {
+    ...profileBase,
+    progression: {
+      ...first.body.profile.progression,
+      regionFinals: {
+        ...first.body.profile.progression.regionFinals,
+        jian: { ...jian, season: 2, humanRank: 2, champion: false, at: 1700000002000 },
+        jiangxi,
+      },
+      lastSeason: { ...jian, season: 2, humanRank: 2, champion: false, at: 1700000002000 },
+    },
+  })
+  assert.equal(second.status, 200)
+  const finals = second.body.profile.progression.regionFinals
+  assert.deepEqual(Object.keys(finals), ['jian', 'jiangxi'])
+  assert.equal(finals.jian.season, 2)
+  assert.equal(finals.jian.humanRank, 2)
+  assert.equal(finals.jiangxi.season, 1)
+  assert.equal(finals.jiangxi.humanRank, 2)
+  assert.equal(second.body.profile.progression.lastSeason.region, 'jian')
+
+  // 旧客户端只带 lastSeason、不带 regionFinals：保存时自动迁移进 regionFinals
+  const legacy = service.saveProfile('四区决赛', second.body.profile.rev, {
+    ...profileBase,
+    progression: {
+      ...second.body.profile.progression,
+      regionFinals: undefined,
+      lastSeason: jiangxi,
+    },
+  })
+  assert.equal(legacy.status, 200)
+  assert.deepEqual(Object.keys(legacy.body.profile.progression.regionFinals), ['jiangxi'])
+  assert.equal(legacy.body.profile.progression.regionFinals.jiangxi.at, 1700000001000)
 })

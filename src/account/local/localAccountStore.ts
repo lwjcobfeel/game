@@ -186,6 +186,8 @@ export interface SeasonFinishResult {
   newAchievements?: string[]
   /** 刚结束的一季最终赛区排名快照（同步保存在 progression.lastSeason） */
   lastSeason?: SeasonFinalSnapshot | null
+  /** 四赛区各自最近一次完赛的最终排名快照（本次完赛赛区已覆盖为最新） */
+  regionFinals?: Partial<Record<RegionId, SeasonFinalSnapshot>>
 }
 
 export interface BankruptcyResult {
@@ -502,7 +504,15 @@ function cloneSavedMatch(saved: SavedLocalMatch): SavedLocalMatch {
   }
 }
 
+function cloneSnapshot(snapshot: SeasonFinalSnapshot): SeasonFinalSnapshot {
+  return { ...snapshot, standings: snapshot.standings.map((row) => ({ ...row })) }
+}
+
 function cloneProgression(p: RegionProgression): RegionProgression {
+  const regionFinals: Partial<Record<RegionId, SeasonFinalSnapshot>> = {}
+  for (const [id, snapshot] of Object.entries(p.regionFinals ?? {})) {
+    if (snapshot) regionFinals[id as RegionId] = cloneSnapshot(snapshot)
+  }
   return {
     ...p,
     seeds: { ...p.seeds },
@@ -511,9 +521,8 @@ function cloneProgression(p: RegionProgression): RegionProgression {
     championships: { ...p.championships },
     unlockedCharacters: [...p.unlockedCharacters],
     achievements: { ...p.achievements },
-    lastSeason: p.lastSeason
-      ? { ...p.lastSeason, standings: p.lastSeason.standings.map((row) => ({ ...row })) }
-      : null,
+    lastSeason: p.lastSeason ? cloneSnapshot(p.lastSeason) : null,
+    regionFinals,
   }
 }
 
@@ -1252,7 +1261,9 @@ export function createLocalAccountStore(
     })
     const unlockedResult = unlockCharacters(season.progression, season.defeatedNames)
     const withAchievements = collectNewAchievements(unlockedResult.progression, currentProfile.stats)
-    const progression = { ...withAchievements.progression, lastSeason }
+    // 每赛区只保留最近一次完赛的最终排名：重复赛程结算时覆盖该赛区旧记录。
+    const regionFinals = { ...(withAchievements.progression.regionFinals ?? {}), [lastSeason.region]: lastSeason }
+    const progression = { ...withAchievements.progression, lastSeason, regionFinals }
     const nextClears = currentProfile.stats.clears + (season.champion ? 1 : 0)
     // 新赛季重新出发：按起始资金（1000 元）发放、清空本轮存档（角色解锁/图鉴/成就与上季最终排名保留）
     updateProfile((current) => ({
@@ -1269,6 +1280,7 @@ export function createLocalAccountStore(
       unlocked: unlockedResult.unlocked,
       newAchievements: withAchievements.newAchievements,
       lastSeason,
+      regionFinals,
     }
   }
 

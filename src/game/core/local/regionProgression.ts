@@ -51,6 +51,8 @@ export interface RegionProgression {
   returnedAfterRelegation: boolean
   /** 最近一季的最终赛区排名快照（晋级/留级/降级结算时写入；旧存档为 null） */
   lastSeason: SeasonFinalSnapshot | null
+  /** 四赛区各自最近一次完赛的最终排名快照（重复赛程结算时覆盖为最新；旧档由 lastSeason 迁移） */
+  regionFinals: Partial<Record<RegionId, SeasonFinalSnapshot>>
 }
 
 export type RandomSource = () => number
@@ -348,6 +350,25 @@ export function normalizeLastSeason(raw: unknown): SeasonFinalSnapshot | null {
   }
 }
 
+/** 四赛区最终排名字典清洗：键必须是赛区 id 且与快照 region 一致；旧档缺省时由 lastSeason 迁移补齐。 */
+export function normalizeRegionFinals(
+  raw: unknown,
+  legacyLastSeason: SeasonFinalSnapshot | null = null,
+): Partial<Record<RegionId, SeasonFinalSnapshot>> {
+  const result: Partial<Record<RegionId, SeasonFinalSnapshot>> = {}
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const source = raw as Record<string, unknown>
+    for (const regionId of REGION_IDS) {
+      const snapshot = normalizeLastSeason(source[regionId])
+      if (snapshot && snapshot.region === regionId) result[regionId] = snapshot
+    }
+  }
+  if (legacyLastSeason && !result[legacyLastSeason.region]) {
+    result[legacyLastSeason.region] = legacyLastSeason
+  }
+  return result
+}
+
 export interface SeasonFinalInputStanding {
   name: string
   isHuman?: boolean
@@ -503,6 +524,7 @@ export function defaultProgression(humanCharacterId = '', random: RandomSource =
     relegatedEver: false,
     returnedAfterRelegation: false,
     lastSeason: null,
+    regionFinals: {},
   }
 }
 
@@ -556,6 +578,7 @@ export function normalizeProgression(
     ? uniquePool.slice(0, expectedCount)
     : buildSeasonRivals({ region, humanCharacterId, seedCharacterId: seeds[region], random })
   const seasonRaw = Number(source.season)
+  const lastSeason = normalizeLastSeason(source.lastSeason)
   return {
     region,
     season: Number.isFinite(seasonRaw) && seasonRaw >= 1 ? Math.min(99999, Math.floor(seasonRaw)) : 1,
@@ -569,7 +592,8 @@ export function normalizeProgression(
     leaderboardOptOut: source.leaderboardOptOut === true,
     relegatedEver: source.relegatedEver === true,
     returnedAfterRelegation: source.returnedAfterRelegation === true,
-    lastSeason: normalizeLastSeason(source.lastSeason),
+    lastSeason,
+    regionFinals: normalizeRegionFinals(source.regionFinals, lastSeason),
   }
 }
 

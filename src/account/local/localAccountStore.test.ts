@@ -1063,6 +1063,53 @@ describe('localAccountStore（云端账号）', () => {
     expect(snap.standings.find((row) => row.name === '峡江米粉')).toMatchObject({ rank: 6, state: 'defeated', averageNet: -262.5 })
     expect(snap.standings.filter((row) => row.state === 'unused').every((row) => row.rank === null && row.total === null)).toBe(true)
     expect(profile.progression.lastSeason).toEqual(snap)
+    expect(profile.progression.regionFinals).toEqual({ jian: snap })
+  })
+
+  it('keeps the latest final ranking per region and overwrites only the replayed region', async () => {
+    const fake = createFakeCloudApi()
+    const store = makeStore(memoryStorage(), fake)
+    await store.register('重打决赛', '1234')
+    store.setCharacter('jizhou')
+    store.saveMatchProgress(savedMatch())
+    const jian1 = store.finishRegionSeason({
+      standings: [
+        { name: '吉州薄酥', isHuman: true, rank: 1, balance: 1200, banked: 0, total: 1200, rounds: 10, averageNet: 20 },
+        { name: '青原土鸡', isHuman: false, rank: 2, balance: 1000, banked: 100, total: 1100, rounds: 10, averageNet: 10 },
+      ],
+      humanRank: 1,
+    })
+    expect(jian1.lastSeason).toMatchObject({ region: 'jian', season: 1, humanRank: 1, transition: 'promoted' })
+    expect(Object.keys(store.current.value!.progression.regionFinals)).toEqual(['jian'])
+
+    // 再在江西完赛：两区快照都在，lastSeason 指向刚结束的江西
+    const jx = store.finishRegionSeason({
+      standings: [
+        { name: '吉州薄酥', isHuman: true, rank: 1, balance: 1100, banked: 0, total: 1100, rounds: 8, averageNet: 12.5 },
+        { name: '南昌拌粉', isHuman: false, rank: 2, balance: 1000, banked: 50, total: 1050, rounds: 8, averageNet: 6.25 },
+      ],
+      humanRank: 1,
+    })
+    expect(jx.lastSeason).toMatchObject({ region: 'jiangxi', season: 2, humanRank: 1, transition: 'promoted' })
+    expect(Object.keys(store.current.value!.progression.regionFinals).sort()).toEqual(['jian', 'jiangxi'])
+    expect(store.current.value!.progression.regionFinals.jiangxi).toEqual(jx.lastSeason)
+
+    // 切回吉安重打并完赛（第 2 名晋级）：吉安旧快照被最新覆盖，江西快照保留
+    expect(store.switchRegion('jian').ok).toBe(true)
+    const jian2 = store.finishRegionSeason({
+      standings: [
+        { name: '青原土鸡', isHuman: false, rank: 1, balance: 1300, banked: 0, total: 1300, rounds: 9, averageNet: 33.3 },
+        { name: '吉州薄酥', isHuman: true, rank: 2, balance: 1050, banked: 0, total: 1050, rounds: 10, averageNet: 5 },
+      ],
+      humanRank: 2,
+    })
+    expect(jian2.lastSeason).toMatchObject({ region: 'jian', season: 4, humanRank: 2, transition: 'promoted', champion: false })
+    const finals = store.current.value!.progression.regionFinals
+    expect(finals.jian).toEqual(jian2.lastSeason)
+    expect(finals.jian?.season).toBe(4)
+    expect(finals.jian?.humanRank).toBe(2)
+    expect(finals.jiangxi).toEqual(jx.lastSeason)
+    expect(store.current.value!.progression.lastSeason).toEqual(jian2.lastSeason)
   })
 
   it('applyRoundOutcome unlocks defeated rivals and 精牌 achievements; bankruptcy demotes with starting balance', async () => {

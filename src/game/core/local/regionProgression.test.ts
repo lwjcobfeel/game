@@ -9,6 +9,7 @@ import {
   finishSeason,
   normalizeLastSeason,
   normalizeProgression,
+  normalizeRegionFinals,
   resolveRelegation,
   surplusMoney,
   switchRegion,
@@ -530,5 +531,41 @@ describe('最终赛区排名快照', () => {
     expect('extra' in cleaned!.standings[0]).toBe(false)
     expect(cleaned!.standings.some((row) => row.name === '青原土鸡')).toBe(false)
     expect(normalizeProgression({ ...progression, lastSeason: { bad: true } }, { characterId: 'jizhou' }).lastSeason).toBeNull()
+  })
+
+  it('四赛区最终排名字典：按赛区保留，清洗键与快照不一致的数据，并从旧 lastSeason 迁移', () => {
+    const jianSnap = buildSeasonFinalSnapshot({
+      progression,
+      outcome: { fromRegion: 'jian', region: 'jiangxi', transition: 'promoted', champion: true, rank: 1 },
+      standings,
+      at: 10,
+    })
+    const jxSnap = buildSeasonFinalSnapshot({
+      progression: { ...progression, region: 'jiangxi' },
+      outcome: { fromRegion: 'jiangxi', region: 'china', transition: 'promoted', champion: false, rank: 2 },
+      standings: standings.map((row) => ({ ...row, isHuman: row.name === '青原土鸡', rank: row.name === '青原土鸡' ? 2 : row.name === '吉州薄酥' ? 1 : row.rank })),
+      at: 20,
+    })
+    expect(defaultProgression('jizhou').regionFinals).toEqual({})
+    const normalized = normalizeProgression({
+      ...progression,
+      regionFinals: {
+        jian: jianSnap,
+        jiangxi: { ...jianSnap, region: 'jian' }, // 键错位 → 丢弃
+        world: { ...jianSnap, humanRank: 9 }, // 非法 → 丢弃
+      },
+      lastSeason: jianSnap,
+    }, { characterId: 'jizhou', random: seededRandom(7) })
+    expect(Object.keys(normalized.regionFinals)).toEqual(['jian'])
+    expect(normalized.regionFinals.jian).toEqual(jianSnap)
+
+    const both = normalizeRegionFinals({ jian: jianSnap, jiangxi: jxSnap }, jxSnap)
+    expect(Object.keys(both)).toEqual(['jian', 'jiangxi'])
+    expect(both.jiangxi).toEqual(jxSnap)
+
+    // 旧档没有 regionFinals：从 lastSeason 补一份
+    const migrated = normalizeProgression({ ...progression, lastSeason: jianSnap }, { characterId: 'jizhou', random: seededRandom(7) })
+    expect(Object.keys(migrated.regionFinals)).toEqual(['jian'])
+    expect(migrated.regionFinals.jian).toEqual(jianSnap)
   })
 })

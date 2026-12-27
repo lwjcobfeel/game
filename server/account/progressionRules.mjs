@@ -83,6 +83,7 @@ export function defaultProgression(characterId = '', clears = 0) {
     relegatedEver: false,
     returnedAfterRelegation: false,
     lastSeason: null,
+    regionFinals: {},
   }
 }
 
@@ -213,6 +214,21 @@ export function normalizeLastSeason(raw) {
   }
 }
 
+/** 四赛区最终排名字典清洗：键必须是赛区 id 且与快照 region 一致；旧档缺省时由 lastSeason 迁移补齐。 */
+export function normalizeRegionFinals(raw, legacyLastSeason = null) {
+  const result = {}
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const regionId of REGION_IDS) {
+      const snapshot = normalizeLastSeason(raw[regionId])
+      if (snapshot && snapshot.region === regionId) result[regionId] = snapshot
+    }
+  }
+  if (legacyLastSeason && !result[legacyLastSeason.region]) {
+    result[legacyLastSeason.region] = legacyLastSeason
+  }
+  return result
+}
+
 /**
  * 规范化客户端上传 / 磁盘读出的进度：
  * - 缺字段（旧账号）按吉安赛区默认进度补齐，旧版 clears 记入吉安冠军数；
@@ -268,6 +284,7 @@ export function normalizeProgressionSnapshot(raw, { characterId = '', clears = 0
   }
 
   const seasonRaw = Number(raw.season)
+  const lastSeason = normalizeLastSeason(raw.lastSeason)
   return {
     region,
     season: Number.isFinite(seasonRaw) && seasonRaw >= 1 ? Math.min(99_999, Math.floor(seasonRaw)) : 1,
@@ -281,11 +298,20 @@ export function normalizeProgressionSnapshot(raw, { characterId = '', clears = 0
     leaderboardOptOut: raw.leaderboardOptOut === true,
     relegatedEver: raw.relegatedEver === true,
     returnedAfterRelegation: raw.returnedAfterRelegation === true,
-    lastSeason: normalizeLastSeason(raw.lastSeason),
+    lastSeason,
+    regionFinals: normalizeRegionFinals(raw.regionFinals, lastSeason),
   }
 }
 
+function cloneFinalSnapshot(snapshot) {
+  return { ...snapshot, standings: snapshot.standings.map((row) => ({ ...row })) }
+}
+
 export function cloneProgression(progression) {
+  const regionFinals = {}
+  for (const [id, snapshot] of Object.entries(progression.regionFinals ?? {})) {
+    if (snapshot) regionFinals[id] = cloneFinalSnapshot(snapshot)
+  }
   return {
     ...progression,
     seeds: { ...progression.seeds },
@@ -294,9 +320,8 @@ export function cloneProgression(progression) {
     championships: { ...progression.championships },
     unlockedCharacters: [...progression.unlockedCharacters],
     achievements: { ...progression.achievements },
-    lastSeason: progression.lastSeason
-      ? { ...progression.lastSeason, standings: progression.lastSeason.standings.map((row) => ({ ...row })) }
-      : null,
+    lastSeason: progression.lastSeason ? cloneFinalSnapshot(progression.lastSeason) : null,
+    regionFinals,
   }
 }
 
