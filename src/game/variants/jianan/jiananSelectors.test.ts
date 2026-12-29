@@ -57,6 +57,47 @@ describe('吉安麻将听牌提示', () => {
     expect(selectors.userCurrentWaits.value?.tiles.length).toBeGreaterThan(0)
   })
 
+  it('碰牌后未摸牌，手里有第 4 张时仍显示补杠', () => {
+    const state = createJiananGameState()
+    state.phase.value = 'discard'
+    state.currentPlayer.value = 0
+    state.userDrewThisTurn.value = false
+    state.players.push(
+      {
+        ...player(0, ['s7', 'm1', 'm1', 'm5', 'p2', 'p3', 'east', 'south']),
+        melds: [
+          { type: 'peng', tile: 'm3', tiles: ['m3', 'm3', 'm3'], from: 1 },
+          { type: 'peng', tile: 's7', tiles: ['s7', 's7', 's7'], from: 2 },
+        ],
+      },
+      player(1),
+      player(2),
+      player(3),
+    )
+    const selectors = createJiananSelectors(state)
+    expect(state.userDrewThisTurn.value).toBe(false)
+    expect(selectors.userKongs.value).toEqual(['s7'])
+  })
+
+  it('非摸牌回合（碰/吃后）不额外提供暗杠，摸牌后才显示暗杠', () => {
+    const hand: TileType[] = ['m1', 'm1', 'm1', 'm1', 'p2', 'p3', 'east', 'south', 'west', 'north']
+    const state = createJiananGameState()
+    state.phase.value = 'discard'
+    state.currentPlayer.value = 0
+    state.userDrewThisTurn.value = false
+    state.players.push(
+      {
+        ...player(0, hand),
+        melds: [{ type: 'peng', tile: 'm3', tiles: ['m3', 'm3', 'm3'], from: 1 }],
+      },
+      player(1), player(2), player(3),
+    )
+    const selectors = createJiananSelectors(state)
+    expect(selectors.userKongs.value).toEqual([])
+    state.userDrewThisTurn.value = true
+    expect(selectors.userKongs.value).toEqual(['m1'])
+  })
+
   it('带精自摸：按结算至少一家被封顶 300 时才显示「胡」', () => {
     // 七星十三烂（4 番）用副精 m3 当万能牌补（带精非德国）。
     const hand: TileType[] = [

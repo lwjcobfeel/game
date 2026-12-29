@@ -49,10 +49,13 @@ export function createRulePlayerSelectors(options: RuleSelectorOptions) {
   const userCanHu = computed(() => Boolean(user.value) && isUserTurn.value && userDrewThisTurn.value
     && options.isWinningHand(user.value!.hand, structuralMeldCount(user.value!)))
   const userKongs = computed(() => {
-    if (!user.value || !isUserTurn.value || !userDrewThisTurn.value) return []
-    const concealed = options.concealedKongs(user.value.hand)
-    const added = user.value.melds
-      .filter((meld) => meld.type === 'peng' && user.value!.hand.includes(meld.tile))
+    if (!user.value || !isUserTurn.value) return []
+    const userNow = user.value
+    // 碰/吃后没有摸牌（userDrewThisTurn=false），但轮到本家弃牌前仍可补杠手里的第 4 张；
+    // 暗杠只在摸牌后的正常出牌回合提供（与补杠区分，避免吃碰后误出暗杠）。
+    const concealed = userDrewThisTurn.value ? options.concealedKongs(userNow.hand) : []
+    const added = userNow.melds
+      .filter((meld) => meld.type === 'peng' && userNow.hand.includes(meld.tile))
       .map((meld) => meld.tile)
     return [...new Set([...concealed, ...added])]
   })
