@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
 import MahjongTile from '../MahjongTile.vue'
+import { clampSettlementDragOffset } from './settlementDrag'
 import { isHorseForSeat } from '../../game/core/rules/tiles'
 import { defaultAvatarForSeat } from '../../game/core/presentation/avatar'
 import { startingBalance } from '../../game/core/local/tableMoney'
@@ -209,6 +210,7 @@ if (import.meta.env.DEV) resultKindLabWindow.__setRoundResultKindLab = setRoundR
 const setFinalRankingLab = (active: boolean) => { finalRankingLab.value = Boolean(active) }
 if (import.meta.env.DEV) resultKindLabWindow.__setFinalRankingLab = setFinalRankingLab
 onBeforeUnmount(() => {
+  window.removeEventListener('resize', reclampDragOffset)
   if (resultKindLabWindow.__setRoundResultKindLab === setRoundResultKindLab) {
     delete resultKindLabWindow.__setRoundResultKindLab
   }
@@ -239,6 +241,102 @@ const relativeSeat = computed<0 | 1 | 2 | 3>(() => {
   if (winner == null) return 0
   return ((winner - settledDealer.value + 4) % 4) as 0 | 1 | 2 | 3
 })
+
+// ── 结算框拖动：按住卡片（按钮等交互控件除外）可拖开，查看被挡住的其他几家手牌 ──
+const settlementCard = ref<HTMLElement | null>(null)
+const dragOffset = ref({ x: 0, y: 0 })
+const dragging = ref(false)
+const cardStyle = computed(() => {
+  const { x, y } = dragOffset.value
+  return x || y ? { transform: `translate3d(${x}px, ${y}px, 0)` } : undefined
+})
+let dragState: {
+  pointerId: number
+  startX: number
+  startY: number
+  originX: number
+  originY: number
+  moved: boolean
+} | null = null
+
+function clampDragOffset(x: number, y: number) {
+  const card = settlementCard.value
+  const backdrop = card?.parentElement
+  if (!card || !backdrop) return { x, y }
+  const container = backdrop.getBoundingClientRect()
+  const rect = card.getBoundingClientRect()
+  if (!(container.width > 0) || !(container.height > 0) || !(rect.width > 0) || !(rect.height > 0)) return { x, y }
+  // getBoundingClientRect 已包含当前位移，先还原卡片居中时的基础矩形。
+  const dx = dragOffset.value.x
+  const dy = dragOffset.value.y
+  return clampSettlementDragOffset(x, y, {
+    container: { left: container.left, top: container.top, right: container.right, bottom: container.bottom },
+    card: { left: rect.left - dx, top: rect.top - dy, right: rect.right - dx, bottom: rect.bottom - dy },
+  })
+}
+
+function resetSettlementDrag() {
+  dragState = null
+  dragging.value = false
+  dragOffset.value = { x: 0, y: 0 }
+}
+
+function onDragPointerDown(event: PointerEvent) {
+  if (event.button !== 0) return
+  const card = settlementCard.value
+  if (!card) return
+  const target = event.target instanceof Element ? event.target : null
+  if (target?.closest('button, a, input, select, textarea, [data-settlement-no-drag]')) return
+  // 触屏只在标题区启动拖动，卡片内容区保留上下滚动查看明细。
+  if (event.pointerType === 'touch' && !target?.closest('.settlement-drag-handle')) return
+  // 避免从卡片文字/空白处按下时触发文字选区。
+  event.preventDefault()
+  dragState = {
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    originX: dragOffset.value.x,
+    originY: dragOffset.value.y,
+    moved: false,
+  }
+  card.setPointerCapture?.(event.pointerId)
+}
+
+function onDragPointerMove(event: PointerEvent) {
+  const state = dragState
+  if (!state || state.pointerId !== event.pointerId) return
+  const dx = event.clientX - state.startX
+  const dy = event.clientY - state.startY
+  if (!state.moved) {
+    if (dx * dx + dy * dy < 16) return
+    state.moved = true
+    dragging.value = true
+  }
+  event.preventDefault()
+  dragOffset.value = clampDragOffset(state.originX + dx, state.originY + dy)
+}
+
+function onDragEnd(event: PointerEvent) {
+  const state = dragState
+  if (!state || state.pointerId !== event.pointerId) return
+  dragState = null
+  dragging.value = false
+  const card = settlementCard.value
+  if (card?.hasPointerCapture?.(event.pointerId)) card.releasePointerCapture(event.pointerId)
+}
+
+function reclampDragOffset() {
+  if (dragState) return
+  if (!dragOffset.value.x && !dragOffset.value.y) return
+  dragOffset.value = clampDragOffset(dragOffset.value.x, dragOffset.value.y)
+}
+
+onMounted(() => window.addEventListener('resize', reclampDragOffset))
+
+// 换了一局结算、切到最终排名、或关闭后重开结算时，回到默认居中位置。
+watch([roundKey, showRanking, () => props.resultVisible], ([key, ranking, visible], [prevKey, prevRanking, prevVisible]) => {
+  if (key !== prevKey || ranking !== prevRanking || (!visible && prevVisible)) resetSettlementDrag()
+})
 </script>
 
 <template>
@@ -254,16 +352,26 @@ const relativeSeat = computed<0 | 1 | 2 | 3>(() => {
       :data-settlement-state="restoredSettlement ? 'restored' : 'entering'"
     >
       <section
+        ref="settlementCard"
         class="result-card settlement-card"
         role="dialog"
         aria-modal="true"
         :aria-labelledby="titleId"
-        :class="[`result-${resultPresentation.kind}`, { 'money-mode': moneyMode }]"
+        :class="[`result-${resultPresentation.kind}`, { 'money-mode': moneyMode, 'is-dragging': dragging }]"
+        :style="cardStyle"
         :data-result-kind="resultPresentation.kind"
         :data-result-strength="resultPresentation.strength"
         :data-result-source="resultKindLab ? 'lab' : 'game'"
+        @pointerdown="onDragPointerDown"
+        @pointermove="onDragPointerMove"
+        @pointerup="onDragEnd"
+        @pointercancel="onDragEnd"
       >
-        <h2 :id="titleId">{{ roundResult.roundLabel }} · {{ resultPresentation.label }}</h2>
+        <h2
+          :id="titleId"
+          class="settlement-drag-handle"
+          title="按住拖动结算框，可查看被挡住的牌桌"
+        >{{ roundResult.roundLabel }} · {{ resultPresentation.label }}</h2>
         <p v-if="discardSourceName" class="settlement-discard-source" data-testid="settlement-discard-source">{{ discardSourceName }} 点炮</p>
         <div v-if="resultPresentation.kind !== 'draw'" class="score-total" data-testid="score-total">
           <template v-if="winnerBreakdown">
@@ -395,6 +503,15 @@ const relativeSeat = computed<0 | 1 | 2 | 3>(() => {
 </template>
 
 <style scoped>
+/* 结算框可拖动查看被挡住的牌桌：按住标题或卡片空白处拖动（按钮等交互控件不触发）。 */
+.settlement-card { cursor: grab; }
+.settlement-card.is-dragging,
+.settlement-card.is-dragging * { cursor: grabbing; }
+.settlement-card.is-dragging { user-select: none; }
+.settlement-drag-handle { touch-action: none; }
+@media (hover: none) and (pointer: coarse) {
+  .settlement-card { cursor: default; }
+}
 /* 点炮/地胡：标题下一行标出放铳者。 */
 .settlement-discard-source {
   margin: -9px 0 10px;
