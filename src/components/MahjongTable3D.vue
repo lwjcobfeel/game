@@ -24,8 +24,9 @@ import { tableThemeByName, type TableTheme } from './table/three/tableTheme'
 import { createTileInstanceRenderer } from './table/three/tileInstanceRenderer'
 import { createDiscardRedraw } from './table/three/discardRedraw'
 import { TABLE_LAYOUT } from '../game/core/presentation/tableLayout'
+import { splitWinningTile, winDisplayLayout } from '../game/core/presentation/winEffect'
 import { createWinEffectPresenter } from './table/three/winEffectPresenter'
-import { winTileLayoutFor } from './table/three/ownWinTileLayout'
+import { ownWinTileLayout, seatWinTileLayout } from './table/three/ownWinTileLayout'
 import { createTableTilePresenter } from './table/three/tableTilePresenter'
 import { tileMarkerFor } from './table/three/tileMarker'
 import type { TableProps } from './table/three/tableRenderTypes'
@@ -88,8 +89,28 @@ const TILE_GAP_OFFSET = TABLE_LAYOUT.tilePitch    // 手牌间隙和加杠偏移
 const POINT_GAP_OFFSET = TABLE_LAYOUT.sourcePitch  // 副露指向的偏移量
 const WALL_DEAL_ORIGIN_Y = 1.1  // 发牌从牌山 head 槽位上方起飞的初始高度（略高于两墩牌顶）
 
-// 无论哪一家胡牌（本家或三家 AI），胡牌张统一放近侧 17 墩牌墙正上方居中（固定桌面位，牌面朝本家）。
-const resolveWinDisplayLayout = winTileLayoutFor
+// 本家胡牌张：近侧 17 墩牌墙正上方居中（固定桌面位，不随 DOM 手牌架或窗口高度漂移）。
+// 其余三家胡牌：胡牌张放到该家摊开手牌前方居中，谁胡牌就亮在谁面前，不再统一放到本家近侧。
+function opponentHandWinLayout(winnerIndex: number) {
+  const player = props.players[winnerIndex]
+  if (!player) return null
+  const presentation = props.winPresentation?.winnerIndex === winnerIndex ? props.winPresentation : null
+  const displayedHand = splitWinningTile(player.hand ?? [], presentation).hand
+  // 与 addConcealedHand 的 total 口径一致：亮牌时按扣除胡牌张后的立牌张数，未亮牌按暗牌张数。
+  const concealedCount = presentation ? displayedHand.length : (player.concealedTileCount ?? displayedHand.length)
+  const total = Math.min(props.revealHands ? displayedHand.length : concealedCount, 14)
+  const layout = seatWinTileLayout(winnerIndex, total, player.melds ?? [])
+  if (!layout) return null
+  // 返回牌层坐标，由 winEffectPresenter 统一叠加 TILE_LAYER_Z。
+  return layout
+}
+
+function resolveWinDisplayLayout(winnerIndex: number) {
+  if (winnerIndex === 0) return ownWinTileLayout()
+  const seat = opponentHandWinLayout(winnerIndex)
+  if (seat) return seat
+  return winDisplayLayout(winnerIndex)
+}
 
 // 触屏设备（真机）判定：主指针 coarse 且无 hover。
 const isMobileLike = typeof window.matchMedia === 'function'
