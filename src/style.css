@@ -391,6 +391,53 @@ button { font: inherit; }
 .turn-dot { position: absolute; right: -5px; width: 9px; height: 9px; border-radius: 50%; background: var(--theme-accent); box-shadow: 0 0 9px var(--theme-accent); animation: pulse 1s infinite; }
 .player-seat.active .avatar-wrap { border-color: var(--theme-accent); box-shadow: 0 0 16px color-mix(in srgb, var(--theme-accent) 32%, transparent); }
 
+/* AI 思考气泡：挂在 AI 座位头像旁，随座位方向调整锚点，不挡头像与牌河。 */
+.ai-thought {
+  position: absolute;
+  z-index: 32;
+  left: 50%;
+  bottom: calc(100% + 9px);
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: min(270px, 54vw);
+  padding: 7px 11px;
+  border: 1px solid rgba(255, 214, 130, .34);
+  border-radius: 13px 13px 13px 4px;
+  background: rgba(11, 13, 11, .88);
+  color: #f6e7c6;
+  font: 600 clamp(14px, 1.6vw, 17px)/1.45 "Noto Sans SC", system-ui, sans-serif;
+  text-align: left;
+  white-space: normal;
+  pointer-events: none;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .42);
+}
+.ai-thought::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  width: 8px;
+  height: 8px;
+  margin-left: -4px;
+  margin-top: -5px;
+  background: rgba(11, 13, 11, .88);
+  border-right: 1px solid rgba(255, 214, 130, .34);
+  border-bottom: 1px solid rgba(255, 214, 130, .34);
+  transform: rotate(45deg);
+}
+.ai-thought.tone-alert { color: #ffd9c4; border-color: rgba(255, 152, 92, .5); }
+.ai-thought.tone-alert::after { border-color: rgba(255, 152, 92, .5); }
+.ai-thought.tone-happy { color: #fff0b6; border-color: rgba(255, 208, 88, .55); }
+.ai-thought.tone-happy::after { border-color: rgba(255, 208, 88, .55); }
+.seat-top .ai-thought { top: calc(100% + 10px); bottom: auto; }
+.seat-top .ai-thought::after { top: 0; transform: rotate(225deg); }
+.seat-left .ai-thought { left: 0; transform: none; }
+.seat-left .ai-thought::after { left: 22px; }
+.seat-right .ai-thought { left: auto; right: 0; transform: none; }
+.seat-right .ai-thought::after { left: auto; right: 14px; margin-left: 0; }
+.ai-thought-enter-active, .ai-thought-leave-active { transition: opacity .18s ease; }
+.ai-thought-enter-from, .ai-thought-leave-to { opacity: 0; }
+
 .seat-top { top: 49px; left: 50%; transform: translateX(-50%) perspective(700px) rotateX(-2deg); }
 .seat-top .avatar-wrap { margin: 0 auto 7px; transform: translate(-60%, -30%); }
 .seat-right { top: 42%; right: 17px; transform: translateY(-50%) perspective(700px) rotateY(-4deg); transform-origin: right center; }

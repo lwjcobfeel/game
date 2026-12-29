@@ -21,7 +21,11 @@ const props = withDefaults(defineProps<{
   avatarOverride?: string
   /** 分数单位（单机金额模式传「元」）；不传保持裸数字。 */
   scoreUnit?: string
-}>(), { active: false, actionActive: false, scoreDelta: 0, scoreFlowId: 0, dealer: false, avatarOverride: undefined, scoreUnit: '' })
+  /** AI 思考气泡的台词（为空不显示）。 */
+  thought?: string
+  /** 气泡语气：calm / alert / happy。 */
+  thoughtTone?: string
+}>(), { active: false, actionActive: false, scoreDelta: 0, scoreFlowId: 0, dealer: false, avatarOverride: undefined, scoreUnit: '', thought: '', thoughtTone: 'calm' })
 
 // 外部头像加载失败 → 回退到本地座位默认头像
 // 已物化的头像用本地 blob（座位会随快照重建，避免每次重建都做一次协商校验）。
@@ -54,6 +58,10 @@ function onAvatarError() {
         <strong><span class="player-name">{{ player.name }}</span></strong>
         <span>{{ player.score }}{{ scoreUnit }}</span>
       </div>
+      <Transition name="ai-thought">
+        <p v-if="thought" class="ai-thought" :class="[`tone-${thoughtTone || 'calm'}`]"
+          :data-ai-thought="player.seat" role="status" aria-live="polite">{{ thought }}</p>
+      </Transition>
       <Transition name="nickname-reveal">
         <div v-if="nicknameOpen && nicknameOnTap" class="nickname-popover" role="status" aria-live="polite">{{ player.name }}</div>
       </Transition>

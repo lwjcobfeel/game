@@ -8,7 +8,8 @@
 //   3. 弃精转德国：手牌有精当万能牌不能胡，只要打掉精后仍听牌/一向听，
 //      就主动弃精去吃博精倍率 / 转成无精或精还原的合法胡牌；
 //   4. 防守：按对手副露数、牌河长度、墙余估威胁，按牌型（中张/幺九/字牌）、已见张数、
-//      对手现物与染手迹象估放炮危险；自己离听牌越远、越到残局越保守，已听牌则只做微调；
+//      对手现物、筋（对手打过 r±3）、壁（四张全见）与染手/弃牌花色迹象估放炮危险；
+//      自己离听牌越远、越到残局越保守，已听牌则只做微调；
 //   5. 番型：七对（4 番）/十三烂（2 番）/七星（4 番）的潜力按各自倍数加权，鼓励朝高番做牌。
 import type { Meld, TileType } from '../../core/contracts/types'
 import { HONORS } from '../../core/rules/tiles'
@@ -105,6 +106,14 @@ export function opponentThreat(opponent: OpponentView, wallCount = 99): number {
   return Math.min(1, threat)
 }
 
+/** 其余三家的最大威胁（0~1）：未传对手时视为无威胁。 */
+export function maxOpponentThreat(opponents: readonly OpponentView[] | undefined, wallCount = 99): number {
+  if (!opponents?.length) return 0
+  let worst = 0
+  for (const opponent of opponents) worst = Math.max(worst, opponentThreat(opponent, wallCount))
+  return worst
+}
+
 /** 副露集中的花色（染手嫌疑）；没有明显集中返回 null。 */
 function suitFocus(opponent: OpponentView): { suit: string; honors: boolean } | null {
   if (opponent.melds.length < 2) return null
@@ -134,6 +143,28 @@ function seenCount(tile: TileType, context: ReadContext): number {
   return Math.max(publicCount, visibleCount)
 }
 
+/** 同一花色里与 r 相差 3 的牌（筋：对手打过 4，1/7 的危险下降；本引擎不判振听，只作温和修正）。 */
+function sujiPartners(suit: string, rank: number): TileType[] {
+  const partners: TileType[] = []
+  if (rank - 3 >= 1) partners.push(`${suit}${rank - 3}` as TileType)
+  if (rank + 3 <= 9) partners.push(`${suit}${rank + 3}` as TileType)
+  return partners
+}
+
+/** 仍然「活着」的顺子搭子形状数：所需两张牌都被打绝（4 张全见）的形状视为死形（壁）。 */
+function aliveSequenceShapes(suit: string, rank: number, context: ReadContext): { alive: number; total: number } {
+  let alive = 0
+  let total = 0
+  for (let start = Math.max(1, rank - 2); start <= Math.min(rank, 7); start += 1) {
+    const others = [start, start + 1, start + 2].filter((value) => value !== rank)
+    if (others.length !== 2) continue
+    total += 1
+    const bothAvailable = others.every((value) => seenCount(`${suit}${value}` as TileType, context) < 4)
+    if (bothAvailable) alive += 1
+  }
+  return { alive, total }
+}
+
 /** 对单个对手的放炮危险率（0~1.3）。 */
 export function dangerRateAgainst(tile: TileType, opponent: OpponentView, context: ReadContext): number {
   let rate = tileBaseDanger(tile)
@@ -143,6 +174,29 @@ export function dangerRateAgainst(tile: TileType, opponent: OpponentView, contex
   if (seen >= 3) rate *= 0.25
   // 对手自己打过的牌（现物）：基本安全，但不是 0（本引擎不判振听）。
   if (opponent.discards.includes(tile)) rate *= 0.18
+  const matched = SUITED.exec(tile)
+  if (matched) {
+    const suit = matched[1]
+    const rank = Number(matched[2])
+    // 筋：对手打过 r±3，常见的两面听（如等 r 的 r-1/r+1 另一头）就多一层顾忌，温和下调。
+    const sujiHits = sujiPartners(suit, rank).filter((partner) => opponent.discards.includes(partner)).length
+    if (sujiHits === 1) rate *= 0.72
+    else if (sujiHits >= 2) rate *= 0.55
+    // 壁：能凑成含 r 顺子的牌都被打绝时，r 基本只能靠对子/刻子或单吊成胡，危险明显下降。
+    const shapes = aliveSequenceShapes(suit, rank, context)
+    if (shapes.total > 0) {
+      if (shapes.alive === 0) rate *= 0.42
+      else if (shapes.alive < shapes.total) rate *= 0.75
+    }
+  }
+  // 牌河很长时，某门丢得特别多（≥5 张）说明他大多不要那门，剩下该门的牌相对安全。
+  if (opponent.discards.length >= 8) {
+    const suit = tile[0]
+    if (suit === 'm' || suit === 'p' || suit === 's') {
+      const discardedOfSuit = opponent.discards.filter((item) => item[0] === suit).length
+      if (discardedOfSuit >= 5) rate *= 0.78
+    }
+  }
   const focus = suitFocus(opponent)
   if (focus) {
     const suit = tile[0]

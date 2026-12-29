@@ -8,6 +8,7 @@ import { probeGpu } from './three/gpuProbe'
 import TingIcon from './TingIcon.vue'
 import DiscardWinCue from './DiscardWinCue.vue'
 import { boJingBadgeFor, claimSourceHint } from './tableHudHints'
+import { seatThoughts } from '../../game/variants/jianan/aiThoughts'
 import { splitWinningTile } from '../../game/core/presentation/winEffect'
 import { defaultAvatarForSeat } from '../../game/core/presentation/avatar'
 import { tileName } from '../../game/core/rules/tiles'
@@ -551,6 +552,8 @@ function onAvatarError(entry: GamePlayer) {
       :score-flow-id="presentedScoreFlowEvent?.id" :dealer="dealer === index + 1"
       :theme-name="themeName"
       :score-unit="scoreUnit ?? ''"
+      :thought="seatThoughts[player.seat]?.text"
+      :thought-tone="seatThoughts[player.seat]?.tone"
     >
       <template #footer>
         <span v-if="boJingBadges[index + 1]" class="bojing-badge" :class="{ 'is-active': boJingBadges[index + 1]!.active }"

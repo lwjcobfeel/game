@@ -13,6 +13,7 @@ import {
 } from './jiananAi'
 import { JIANAN_RULESET } from './jiananRules'
 import type { OpponentView } from './aiRead'
+import type { TableSituation } from './aiPlan'
 import type { PlayStyleTuning } from '../../shared/ai/playStyle'
 
 export interface JiananAiTurnTaskView {
@@ -39,6 +40,14 @@ export interface JiananAiTurnTaskView {
   rulesetId?: string
   /** 可选：打法风格调参（本机回放统计出的习惯卡换算，纯数据可克隆）。 */
   style?: PlayStyleTuning | null
+  /** 可选：桌面金钱形势（本家与其余三家的余额/积分）。 */
+  situation?: TableSituation | null
+  /** 是否附带「为什么这么打」（停顿节奏/气泡用）；默认不附带。 */
+  emitThought?: boolean
+  /** 基础停顿（毫秒），用于把思考难度换算成停顿时长。 */
+  baseDelay?: number
+  /** 小型价值网络权重（>0 启用）。 */
+  valueNet?: number | null
 }
 
 export interface JiananAiClaimTaskView {
@@ -63,6 +72,12 @@ export interface JiananAiClaimTaskView {
   rulesetId?: string
   /** 可选：打法风格调参（本机回放统计出的习惯卡换算，纯数据可克隆）。 */
   style?: PlayStyleTuning | null
+  /** 可选：桌面金钱形势（本家与其余三家的余额/积分）。 */
+  situation?: TableSituation | null
+  /** 是否附带「为什么这么动」（停顿节奏/气泡用）；默认不附带。 */
+  emitThought?: boolean
+  /** 基础停顿（毫秒），用于把思考难度换算成停顿时长。 */
+  baseDelay?: number
 }
 
 export type JiananAiWorkerRequest =

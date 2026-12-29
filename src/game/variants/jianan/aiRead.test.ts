@@ -8,6 +8,7 @@ import {
   estimatedCappedWinYuan,
   handValueBonus,
   jokerFloatBonus,
+  maxOpponentThreat,
   opponentThreat,
   patternPotentialInfo,
   progressValue,
@@ -73,6 +74,34 @@ describe('aiRead 读牌与危险度', () => {
     })
     const flushCtx: ReadContext = { opponents: [flush], visibleTiles: [], wallCount: 30 }
     expect(dangerRateAgainst('p7', flush, flushCtx)).toBeGreaterThan(dangerRateAgainst('s7', flush, flushCtx))
+  })
+
+  it('读牌细化：筋、壁与弃牌花色倾向降低危险率', () => {
+    const ctx: ReadContext = { visibleTiles: [], publicTiles: [], wallCount: 30 }
+    // 筋：对手打过 m4，m1 / m7 危险下降（不是绝对安全，只是温和下调）
+    const plain = opponent({ discards: ['m9', 'p9'] })
+    const suji = opponent({ discards: ['m4', 'p9'] })
+    expect(dangerRateAgainst('m1', suji, ctx)).toBeLessThan(dangerRateAgainst('m1', plain, ctx))
+    expect(dangerRateAgainst('m1', suji, ctx)).toBeGreaterThan(0)
+    // 壁：p2 四张全见后，p1 只能靠对子/单吊，危险明显下降
+    const kabeCtx: ReadContext = { visibleTiles: ['p2', 'p2', 'p2', 'p2'], publicTiles: [], wallCount: 30 }
+    expect(dangerRateAgainst('p1', opponent(), kabeCtx)).toBeLessThan(dangerRateAgainst('p1', opponent(), ctx))
+    // 牌河很长且某门丢得特别多（≥5 张）：剩下该门的牌相对安全
+    const lotsOfP = opponent({ discards: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8'] })
+    const lotsOfM = opponent({ discards: ['m1', 'm3', 'm4', 'm6', 'm7', 'm9', 'p1', 'p2'] })
+    expect(dangerRateAgainst('m5', lotsOfM, ctx)).toBeLessThan(dangerRateAgainst('m5', lotsOfP, ctx))
+  })
+
+  it('最大对手威胁取三家最大值，无对手时为 0', () => {
+    const quiet = opponent({ discards: ['m1'], melds: [] })
+    const twoMelds = opponent({
+      melds: [
+        { type: 'peng', tile: 'p1', tiles: ['p1', 'p1', 'p1'] },
+        { type: 'peng', tile: 'm9', tiles: ['m9', 'm9', 'm9'] },
+      ],
+    })
+    expect(maxOpponentThreat([], 30)).toBe(0)
+    expect(maxOpponentThreat([quiet, twoMelds, quiet], 30)).toBe(opponentThreat(twoMelds, 30))
   })
 
   it('听牌轻防守、未听且残局更保守', () => {

@@ -12,7 +12,14 @@ import { canTuiJingSelfDrawWin, canTuiJingWinOnDiscard } from './tuijingRules'
 import { projectKongBloom } from './kongProjection'
 import { createPendingAction } from '../../shared/runtime/pendingAction'
 import type { OpponentView } from './aiRead'
+import type { TableSituation } from './aiPlan'
 import type { PlayStyleTuning } from '../../shared/ai/playStyle'
+import {
+  composeThought,
+  simpleFacts,
+  type AiThought,
+  type ThoughtFacts,
+} from './aiThought'
 
 // ── 动作与上下文类型 ──────────────────────────────────────────────
 
@@ -356,18 +363,56 @@ export class JiananHumanController implements JiananController {
 
 // ── AiController ───────────────────────────────────────────────────
 
+/** 小型价值网络默认权重：价值每差 1（约 300 元期望）折算为这么多候选分。 */
+export const DEFAULT_VALUE_NET_WEIGHT = 150
+
+/**
+ * 对照实验开关（离线 A/B 模拟与单测用）；生产不传，走默认配置。
+ */
+export interface JiananAiExperiment {
+  /**
+   * 小型价值网络：true 用默认权重；数字为自定义权重（候选分/每单位价值）；false/未传关闭。
+   * 只在弃牌候选分接近时生效，对吃碰/杠没有影响。
+   */
+  valueNet?: boolean | number
+}
+
+const DEFAULT_AI_SETTINGS: Required<JiananAiExperiment> = {
+  valueNet: false,
+}
+
+function settingsOf(experiment?: JiananAiExperiment): typeof DEFAULT_AI_SETTINGS {
+  return {
+    valueNet: experiment?.valueNet ?? DEFAULT_AI_SETTINGS.valueNet,
+  }
+}
+
+function valueNetWeightOf(valueNet: JiananAiExperiment['valueNet']): number | null {
+  if (typeof valueNet === 'number') return valueNet > 0 ? valueNet : null
+  if (valueNet === true) return DEFAULT_VALUE_NET_WEIGHT
+  return null
+}
+
 export class JiananAiController implements JiananController {
   constructor(
     private delays: ThinkDelays = JIANAN_AI_DELAYS,
     private scheduler: (fn: () => void, ms: number) => void = (fn, ms) => setTimeout(fn, ms),
     /** 本席位的 AI 调参来源：默认不调参（原版）；单机金额模式下按座位名取对手自带牌风。 */
     private getStyle: () => PlayStyleTuning | null = () => null,
+    /** 本席位的桌面金钱形势来源：领先守、落后搏；默认无。 */
+    private getSituation: () => TableSituation | null = () => null,
+    /** 本席位 AI 冒出的「想法」（停顿节奏/气泡）；无头/测试不传则不产生。 */
+    private onThought?: (thought: AiThought) => void,
+    /** 对照实验开关；生产不传。 */
+    private experiment?: JiananAiExperiment,
   ) {}
 
   async requestTurn(ctx: JiananTurnContext): Promise<JiananTurnAction> {
-    await this.wait(ctx.kongBloom ? this.delays.afterKong : this.delays.turn)
+    const baseDelay = ctx.kongBloom ? this.delays.afterKong : this.delays.turn
+    const settings = settingsOf(this.experiment)
     // 决策放到 Web Worker：evaluateHandProgress 的 34 面枚举 × 多个候选在主线程会卡 50–125ms。
     // 传 rulesetId（可克隆），Worker 内还原规则集；Worker 不可用时自动回主线程同步计算。
+    // 先算完再等：停顿长短由这一步的真实难度决定（废牌快、关键张慢；见 aiThought.ts）。
     const decision = await runJiananAiTurn({
       hand: ctx.hand,
       melds: ctx.melds,
@@ -386,7 +431,13 @@ export class JiananAiController implements JiananController {
       opponents: ctx.opponents,
       rulesetId: ctx.ruleset?.id,
       style: this.getStyle(),
+      situation: this.getSituation(),
+      emitThought: Boolean(this.onThought),
+      baseDelay,
+      valueNet: valueNetWeightOf(settings.valueNet),
     }, ctx.ruleset)
+    this.publishThought(decision.thought)
+    await this.wait(decision.thought?.delayMs ?? baseDelay)
     return this.mapTurn(decision)
   }
 
@@ -394,7 +445,10 @@ export class JiananAiController implements JiananController {
     if (ctx.canGang && projectKongBloom({
       kind: 'discard-gang', hand: ctx.hand, exposedMelds: ctx.exposedMelds,
       jokers: ctx.jokers, tile: ctx.tile, visibleTiles: ctx.visibleTiles,
-    }).guaranteedKongBloom) return { kind: 'gang' }
+    }).guaranteedKongBloom) {
+      this.speak('gang', this.delays.claim)
+      return { kind: 'gang' }
+    }
     const ruleset = ctx.ruleset ?? JIANAN_RULESET
     const jokerSubstitutes = ctx.jokerSubstitutes ?? ['white']
     const structuralWin = ruleset.win.isWinningHand(
@@ -420,11 +474,12 @@ export class JiananAiController implements JiananController {
       (ctx.melds ?? []).flatMap((meld) => meld.tiles),
       ctx.selfDiscards ?? [],
     )) return { kind: 'pass' }
+    this.speak('win', 0)
     return { kind: 'win' }
   }
 
   async requestClaim(ctx: JiananClaimContext): Promise<JiananClaimAction> {
-    await this.wait(this.delays.claim)
+    const baseDelay = this.delays.claim
     const decision = await runJiananAiClaim({
       hand: ctx.hand,
       exposedMelds: ctx.exposedMelds,
@@ -445,7 +500,12 @@ export class JiananAiController implements JiananController {
       opponents: ctx.opponents,
       rulesetId: ctx.ruleset?.id,
       style: this.getStyle(),
+      situation: this.getSituation(),
+      emitThought: Boolean(this.onThought),
+      baseDelay,
     })
+    this.publishThought(decision.thought)
+    await this.wait(decision.thought?.delayMs ?? baseDelay)
     if (decision.kind === 'gang') return { kind: 'gang' }
     if (decision.kind === 'peng') return { kind: 'peng', discardIndex: decision.discardIndex }
     if (decision.kind === 'chi') return { kind: 'chi', meld: decision.meld }
@@ -453,8 +513,8 @@ export class JiananAiController implements JiananController {
   }
 
   async requestChi(ctx: JiananChiContext): Promise<JiananChiAction> {
-    await this.wait(this.delays.claim)
     if (!ctx.chiOptions.length) return { kind: 'pass' }
+    const baseDelay = this.delays.claim
     // 吃也用同一套综合评估挑最合适的吃法；不划算就过。
     const decision = await runJiananAiClaim({
       hand: ctx.hand,
@@ -476,7 +536,12 @@ export class JiananAiController implements JiananController {
       opponents: ctx.opponents,
       rulesetId: ctx.ruleset?.id,
       style: this.getStyle(),
+      situation: this.getSituation(),
+      emitThought: Boolean(this.onThought),
+      baseDelay,
     })
+    this.publishThought(decision.thought)
+    await this.wait(decision.thought?.delayMs ?? baseDelay)
     if (decision.kind === 'chi') return { kind: 'chi', meld: decision.meld }
     return { kind: 'pass' }
   }
@@ -501,7 +566,9 @@ export class JiananAiController implements JiananController {
       (ctx.melds ?? []).flatMap((meld) => meld.tiles),
       ctx.selfDiscards ?? [],
     )) return 'pass'
-    return decideRobKong({ hand: ctx.hand, exposedMelds: ctx.exposedMelds, tile: ctx.tile, from: ctx.from, jokers: ctx.jokers })
+    const action = decideRobKong({ hand: ctx.hand, exposedMelds: ctx.exposedMelds, tile: ctx.tile, from: ctx.from, jokers: ctx.jokers })
+    if (action === 'win') this.speak('win', 0)
+    return action
   }
 
   onDiscarded(): void {}
@@ -518,5 +585,17 @@ export class JiananAiController implements JiananController {
 
   private wait(ms: number): Promise<void> {
     return new Promise<void>((resolve) => this.scheduler(resolve, ms))
+  }
+
+  private publishThought(thought: AiThought | null | undefined) {
+    if (!thought || !thought.text || !this.onThought) return
+    this.onThought(thought)
+  }
+
+  /** 不经过 Worker 的简单动作（点炮胡/抢杠胡/吃碰杠）：按事实直接冒一句。 */
+  private speak(action: 'win' | 'gang', baseDelay: number) {
+    if (!this.onThought) return
+    const facts: ThoughtFacts = simpleFacts(action, baseDelay)
+    this.publishThought(composeThought(facts))
   }
 }

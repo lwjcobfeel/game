@@ -204,6 +204,14 @@ export function handShanten(hand: readonly TileType[], options: HandProgressOpti
   return Math.max(1, shantenOf(hand, options))
 }
 
+/**
+ * 纯结构向听（不先查听口，允许 3n+2 的 14 张手牌直接按"可弃一张"评价，胡牌形返回 -1）。
+ * 推演模拟每步摸切时高频调用，用标准向听缓存摊低成本。
+ */
+export function handShapeShanten(hand: readonly TileType[], options: HandProgressOptions): number {
+  return shantenOf(hand, options)
+}
+
 export function evaluateHandProgress(hand: TileType[], options: HandProgressOptions): HandProgress {
   const visible = options.visibleTiles ?? hand
   const waits = options.waitingTiles(hand, options.exposedMelds)

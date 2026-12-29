@@ -12,6 +12,7 @@ import { tileName } from '../../core/rules/tiles'
 import type { JiananController, JiananHumanBridge } from './jiananControllers'
 import { JiananAiController, JiananHumanController } from './jiananControllers'
 import { rivalTuningByName } from '../../core/local/rivalProfiles'
+import { clearAiThoughts, publishAiThought } from './aiThoughts'
 import { createJiananHuman } from './jiananHuman'
 import { createJiananKong } from './jiananKong'
 import { sortTilesWithJokers } from '../../core/rules/tiles'
@@ -164,6 +165,18 @@ export function useJiananGame({
     undefined,
     undefined,
     () => rivalTuningByName(state.players[seat]?.name),
+    // 桌面金钱形势：本家与其余三家的当前余额/积分，供 AI 领先守、落后搏（无玩家时不传）。
+    () => {
+      const players = state.players
+      if (!players.length || !players[seat]) return null
+      return {
+        myScore: Number(players[seat].score) || 0,
+        opponentScores: players.filter((_, index) => index !== seat).map((player) => Number(player.score) || 0),
+        round: state.round.value,
+      }
+    },
+    // 牌桌 AI 的停顿节奏与气泡：无头模式（模拟/测试）不产生，避免额外开销。
+    headless ? undefined : (thought) => publishAiThought(seat, thought),
   )
   // 复制一份：避免写穿调用方传进来的数组。
   const controllers: JiananController[] = suppliedControllers ? [...suppliedControllers] : [
@@ -278,6 +291,7 @@ export function useJiananGame({
     startOptions?: Parameters<typeof openingTimeline.start>[1],
   ) => {
     followDealer.reset()
+    if (!headless) clearAiThoughts()
     return openingTimeline.start(mode, {
       ...startOptions,
       waitForOpeningReady: startOptions?.waitForOpeningReady ?? waitForOpeningReady,
@@ -374,6 +388,7 @@ export function useJiananGame({
   ): boolean {
     const snapshot = normalizeHandSnapshot(rawSnapshot)
     if (!snapshot) return false
+    if (!headless) clearAiThoughts()
     clearPresentation()
     applyHandSnapshot(state, snapshot)
     followDealer.restore(snapshot.followDealer)

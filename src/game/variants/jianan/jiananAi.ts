@@ -10,14 +10,16 @@ import { canPeng, computeBoJing, evaluateBasePattern, matchingCount, tuijingPatt
 import { winCapAmount } from '../../core/local/tableMoney'
 import type { RuleSet } from '../../core/rules/ruleset'
 import { hasReadyDiscard, projectKongBloom } from './kongProjection'
-import { compareHandProgress, evaluateHandProgress, handShanten, type HandProgress } from '../../shared/ai/handProgress'
+import { compareHandProgress, evaluateHandProgress, handShanten, handShapeShanten, type HandProgress } from '../../shared/ai/handProgress'
 import { canTuiJingSelfDrawWin, isTuiJingDeutsch } from './tuijingRules'
 import type { PlayStyleTuning } from '../../shared/ai/playStyle'
 import {
+  boJingMultiplierFromRiver,
   dangerWeight,
   discardDanger,
   handValueBonus,
   jokerFloatBonus,
+  maxOpponentThreat,
   patternPotentialInfo,
   progressValue,
   shapeValue,
@@ -26,6 +28,16 @@ import {
   type OpponentView,
   type ReadContext,
 } from './aiRead'
+import { applyPlanToStyle, choosePlan, type AiPlan, type TableSituation } from './aiPlan'
+import { extractValueFeatures, valueNetScore, type ValueFeatureState } from './aiValueNet'
+import {
+  composeThought,
+  emptyDiscardTrace,
+  type AiThought,
+  type AiThoughtAction,
+  type DiscardTrace,
+  type ThoughtFacts,
+} from './aiThought'
 
 function wildcardSet(jokers: readonly TileType[], jokerSubstitutes: readonly TileType[] = ['white']) {
   return new Set<TileType>([...jokers, ...jokerSubstitutes])
@@ -78,17 +90,20 @@ function aiWaitingTiles(
   return waits
 }
 
-export type JiananTurnDecision =
+// thought 只在调用方显式传 emitThought 时附带（停顿节奏/气泡用）；旧调用返回对象保持原样。
+export type JiananTurnDecision = (
   | { kind: 'win' }
   | { kind: 'added-kong'; meldIndex: number }
   | { kind: 'concealed-kong'; tile: TileType }
   | { kind: 'discard'; handIndex: number }
+) & { thought?: AiThought }
 
-export type JiananClaimAction =
+export type JiananClaimAction = (
   | { kind: 'gang' }
   | { kind: 'peng'; discardIndex?: number }
   | { kind: 'chi'; meld: ChiMeld }
   | { kind: 'pass' }
+) & { thought?: AiThought }
 
 export type JiananRobKongAction = 'win' | 'pass'
 
@@ -116,6 +131,14 @@ export interface JiananTurnView {
   opponents?: readonly OpponentView[]
   /** 可选：打法风格调参（本机回放统计出的习惯卡换算）；不传则与原来完全一致。 */
   style?: PlayStyleTuning | null
+  /** 可选：桌面金钱形势（本家与其余三家的余额/积分），用于领先守、落后搏。 */
+  situation?: TableSituation | null
+  /** 是否附带「为什么这么打」（真实评估事实，供停顿节奏与气泡）；默认不附带。 */
+  emitThought?: boolean
+  /** 基础停顿（毫秒），用于把思考难度换算成停顿时长；不传按 0（不额外停顿）。 */
+  baseDelay?: number
+  /** 小型价值网络权重（>0 启用）：候选分差接近时按价值网络估计的长期收益修正排序。 */
+  valueNet?: number | null
 }
 
 export interface JiananClaimView {
@@ -146,12 +169,73 @@ export interface JiananClaimView {
   opponents?: readonly OpponentView[]
   /** 可选：打法风格调参（本机回放统计出的习惯卡换算）；不传则与原来完全一致。 */
   style?: PlayStyleTuning | null
+  /** 可选：桌面金钱形势（本家与其余三家的余额/积分），用于领先守、落后搏。 */
+  situation?: TableSituation | null
+  /** 是否附带「为什么这么动」（真实评估事实，供停顿节奏与气泡）；默认不附带。 */
+  emitThought?: boolean
+  /** 基础停顿（毫秒），用于把思考难度换算成停顿时长；不传按 0。 */
+  baseDelay?: number
 }
 
 /** 是否启用「拟人积极」评估：吉安推精。 */
 function personaMode(view: { ruleset?: RuleSet }): boolean {
   const id = (view.ruleset ?? JIANAN_RULESET).id
   return id === 'jianan-legacy'
+}
+
+/** 是否带对局上下文（对手公开牌/牌风/桌面形势）：有才启用局内计划与混合策略，旧调用行为不变。 */
+function hasTableContext(view: {
+  opponents?: readonly OpponentView[]
+  style?: PlayStyleTuning | null
+  situation?: TableSituation | null
+}): boolean {
+  return Boolean(view.opponents?.length || view.style || view.situation)
+}
+
+/** 这一局当下的打法（早巡/正常手牌 → quick；贪大牌/落后/特殊牌型 → big；危险弱手/领先 → guard）。 */
+function tablePlanFor(input: {
+  hand: readonly TileType[]
+  jokers: readonly TileType[]
+  exposedMelds: number
+  opponents?: readonly OpponentView[]
+  selfDiscards?: readonly TileType[]
+  wallCount?: number
+  style?: PlayStyleTuning | null
+  situation?: TableSituation | null
+  ready: boolean
+  shanten: number
+}): AiPlan | null {
+  if (!hasTableContext(input)) return null
+  const jokersInHand = input.hand.filter((tile) => input.jokers.includes(tile)).length
+  const specialScore = patternPotentialInfo([...input.hand], input.exposedMelds, [...input.jokers]).specialScore
+  return choosePlan({
+    ready: input.ready,
+    shanten: input.shanten,
+    specialScore,
+    exposedMelds: input.exposedMelds,
+    jokersInHand,
+    boJingMultiplier: boJingMultiplierFromRiver(input.selfDiscards ?? [], input.jokers),
+    threat: maxOpponentThreat(input.opponents, input.wallCount),
+    wallCount: input.wallCount,
+    style: input.style,
+    situation: input.situation,
+  })
+}
+
+/** 14 张手牌（摸牌后/待弃形）的最佳向听：已听返回 0，否则返回弃一张后的向听数。 */
+function bestDiscardShanten(
+  hand: readonly TileType[],
+  exposedMelds: number,
+  jokers: TileType[],
+  rulesetId: string,
+  jokerSubstitutes: readonly TileType[],
+): number {
+  return Math.max(1, handShanten([...hand], {
+    exposedMelds,
+    wildcardTiles: [...wildcardSet(jokers, jokerSubstitutes)],
+    waitingTiles: (tiles, exposed) => aiWaitingTiles(tiles, exposed, jokers, rulesetId, jokerSubstitutes),
+    specialHands: true,
+  }))
 }
 
 /** 副露里的刻子/杠数量（推精大七对：有副露时须全为刻子/杠，吃、风杠不算）。 */
@@ -219,13 +303,41 @@ function kongKeepsShape(bestWaits: number, afterWaits: number) {
 /** 回合决策：杠后全听特例 → 自摸胡 → 补杠 → 暗杠 → 弃牌。
  * random 注入以便引擎建议确定性化；默认 Math.random 维持既有行为。 */
 export function decideTurn(view: JiananTurnView, random: () => number = Math.random): JiananTurnDecision {
+  const wantThought = view.emitThought === true
+  const threat = wantThought ? maxOpponentThreat(view.opponents, view.wallCount) : 0
+  const finish = (
+    decision: JiananTurnDecision,
+    facts: Partial<ThoughtFacts> & { action: AiThoughtAction },
+  ): JiananTurnDecision => {
+    if (!wantThought) return decision
+    return {
+      ...decision,
+      thought: composeThought({
+        action: facts.action,
+        plan: facts.plan ?? null,
+        ready: facts.ready ?? false,
+        shanten: facts.shanten ?? 2,
+        waitKinds: facts.waitKinds ?? 0,
+        threat,
+        danger: facts.danger ?? 0,
+        candidates: facts.candidates ?? 1,
+        topGap: facts.topGap ?? 16,
+        changedBy: facts.changedBy ?? null,
+        wallCount: view.wallCount ?? 99,
+        baseDelay: view.baseDelay ?? 0,
+        rand: random,
+      }),
+    }
+  }
   const guaranteedConcealedKong = (view.ruleset ?? JIANAN_RULESET).win
     .concealedKongs(view.hand, { jokers: view.jokers })
     .find((tile) => projectKongBloom({
       kind: 'concealed-kong', hand: view.hand, exposedMelds: view.exposedMelds,
       jokers: view.jokers, tile, visibleTiles: view.visibleTiles,
     }).guaranteedKongBloom)
-  if (guaranteedConcealedKong) return { kind: 'concealed-kong', tile: guaranteedConcealedKong }
+  if (guaranteedConcealedKong) {
+    return finish({ kind: 'concealed-kong', tile: guaranteedConcealedKong }, { action: 'gang', topGap: 20 })
+  }
 
   const ruleset = view.ruleset ?? JIANAN_RULESET
   const rulesetId = ruleset.id
@@ -244,7 +356,7 @@ export function decideTurn(view: JiananTurnView, random: () => number = Math.ran
   })) {
     const eligibleWin = canTuiJingSelfDrawWin(view.hand, view.exposedMelds, view.jokers, view.selfDiscards ?? [], exposedTripletMeldCount)
       || Boolean(view.jokerSelfDrawCap)
-    if (eligibleWin) return { kind: 'win' }
+    if (eligibleWin) return finish({ kind: 'win' }, { action: 'win', ready: true, shanten: 0, topGap: 20 })
     // 推精：手牌有精当万能牌用（非精还原）时不能胡；先把一张精打出去，几张精里优先打「打完后听口最多」的那张。
     const jokerIndexes = view.hand
       .map((tile, index) => (view.jokers.includes(tile) ? index : -1))
@@ -261,7 +373,14 @@ export function decideTurn(view: JiananTurnView, random: () => number = Math.ran
         }).length
         if (waits > bestWaits) { bestWaits = waits; bestIndex = index }
       }
-      return { kind: 'discard', handIndex: bestIndex }
+      return finish({ kind: 'discard', handIndex: bestIndex }, {
+        action: 'discard',
+        ready: bestWaits > 0,
+        shanten: bestWaits > 0 ? 0 : 1,
+        waitKinds: Math.max(0, bestWaits),
+        candidates: jokerIndexes.length,
+        topGap: 12,
+      })
     }
   }
 
@@ -275,34 +394,76 @@ export function decideTurn(view: JiananTurnView, random: () => number = Math.ran
   )
   if (meldIndex >= 0 && (persona
     ? shouldTakeAddedKongPersona(view, meldIndex, personaReady, rulesetId, jokerSubstitutes)
-    : shouldTakeAddedKong(view))) return { kind: 'added-kong', meldIndex }
+    : shouldTakeAddedKong(view))) {
+    return finish({ kind: 'added-kong', meldIndex }, {
+      action: 'gang',
+      ready: personaReady.ready,
+      topGap: 20,
+    })
+  }
 
   const kong = ruleset.win.concealedKongs(view.hand, { jokers: view.jokers })[0]
   if (kong && (persona
     ? shouldTakeConcealedKongPersona(view, kong, personaReady, rulesetId, jokerSubstitutes)
-    : shouldTakeConcealedKong(view, kong))) return { kind: 'concealed-kong', tile: kong }
-
-  return {
-    kind: 'discard',
-    handIndex: chooseDiscardIndex(view.hand, view.jokers, random, {
-      exposedMelds: view.exposedMelds,
-      visibleTiles: view.visibleTiles,
-      publicTiles: view.publicTiles,
-      upperLastDiscard: view.upperLastDiscard,
-      earlyRound: view.earlyRound,
-      wallCount: view.wallCount,
-      persona,
-      rulesetId,
-      selfDiscards: view.selfDiscards,
-      opponents: view.opponents,
-      jokerSubstitutes,
-      exposedTripletMeldCount,
-      kongBloom: view.kongBloom,
-      style: view.style,
-      // 刚吃/碰完的回合：不把刚拿进来的那种牌原样打回去（例如手上有重复的一张），避免「吃一条打一条」。
-      avoidTile: view.skipDraw ? view.melds[view.melds.length - 1]?.tile : undefined,
-    }),
+    : shouldTakeConcealedKong(view, kong))) {
+    return finish({ kind: 'concealed-kong', tile: kong }, {
+      action: 'gang',
+      ready: personaReady.ready,
+      topGap: 20,
+    })
   }
+
+  // 局内计划（只在对局上下文存在时启用）：先按当前手牌/威胁/桌面分差定打法，再据此调权重。
+  // 局内计划（只在对局上下文存在时启用）：先按当前手牌/威胁/桌面分差定打法，再据此调权重。
+  const plan = persona
+    ? tablePlanFor({
+      hand: view.hand,
+      jokers: view.jokers,
+      exposedMelds: view.exposedMelds,
+      opponents: view.opponents,
+      selfDiscards: view.selfDiscards,
+      wallCount: view.wallCount,
+      style: view.style,
+      situation: view.situation,
+      ready: personaReady.ready,
+      shanten: personaReady.ready ? 0 : bestDiscardShanten(view.hand, view.exposedMelds, view.jokers, rulesetId, jokerSubstitutes),
+    })
+    : null
+
+  const trace = emptyDiscardTrace()
+  const handIndex = chooseDiscardIndex(view.hand, view.jokers, random, {
+    exposedMelds: view.exposedMelds,
+    visibleTiles: view.visibleTiles,
+    publicTiles: view.publicTiles,
+    upperLastDiscard: view.upperLastDiscard,
+    earlyRound: view.earlyRound,
+    wallCount: view.wallCount,
+    persona,
+    rulesetId,
+    selfDiscards: view.selfDiscards,
+    opponents: view.opponents,
+    jokerSubstitutes,
+    exposedTripletMeldCount,
+    kongBloom: view.kongBloom,
+    style: view.style,
+    plan,
+    situation: view.situation,
+    trace: wantThought ? trace : undefined,
+    // 刚吃/碰完的回合：不把刚拿进来的那种牌原样打回去（例如手上有重复的一张），避免「吃一条打一条」。
+    avoidTile: view.skipDraw ? view.melds[view.melds.length - 1]?.tile : undefined,
+    valueNet: view.valueNet,
+  })
+  return finish({ kind: 'discard', handIndex }, {
+    action: 'discard',
+    plan: plan?.id ?? trace.plan,
+    ready: trace.ready,
+    shanten: trace.shanten,
+    waitKinds: trace.waitKinds,
+    danger: trace.danger,
+    candidates: trace.candidates,
+    topGap: trace.topGap,
+    changedBy: trace.changedBy,
+  })
 }
 
 /** 当前手牌是否已听牌（存在打出某张后听口非空）。 */
@@ -375,6 +536,31 @@ function personaDeclineDiscardGang(view: JiananClaimView, rulesetId: string): bo
 
 /** 面对弃牌：能杠必杠（特殊牌型除外）→ 碰/吃的综合分优于过才做（听牌硬优先、一向听提升也积极开副露）→ 过。 */
 export function decideClaim(view: JiananClaimView): JiananClaimAction {
+  const wantThought = view.emitThought === true
+  const threat = wantThought ? maxOpponentThreat(view.opponents, view.wallCount) : 0
+  const finish = (
+    decision: JiananClaimAction,
+    facts: Partial<ThoughtFacts> & { action: AiThoughtAction },
+  ): JiananClaimAction => {
+    if (!wantThought) return decision
+    return {
+      ...decision,
+      thought: composeThought({
+        action: facts.action,
+        plan: facts.plan ?? null,
+        ready: facts.ready ?? false,
+        shanten: facts.shanten ?? 2,
+        waitKinds: facts.waitKinds ?? 0,
+        threat,
+        danger: facts.danger ?? 0,
+        candidates: facts.candidates ?? 1,
+        topGap: facts.topGap ?? 16,
+        changedBy: facts.changedBy ?? null,
+        wallCount: view.wallCount ?? 99,
+        baseDelay: view.baseDelay ?? 0,
+      }),
+    }
+  }
   const ruleset = view.ruleset ?? JIANAN_RULESET
   const rulesetId = ruleset.id
   const persona = personaMode(view)
@@ -383,9 +569,9 @@ export function decideClaim(view: JiananClaimView): JiananClaimAction {
 
   if (view.canGang) {
     if (persona) {
-      if (!personaDeclineDiscardGang(view, rulesetId)) return { kind: 'gang' }
+      if (!personaDeclineDiscardGang(view, rulesetId)) return finish({ kind: 'gang' }, { action: 'gang', topGap: 20 })
     } else {
-      return { kind: 'gang' }
+      return finish({ kind: 'gang' }, { action: 'gang', topGap: 20 })
     }
   }
 
@@ -411,6 +597,22 @@ export function decideClaim(view: JiananClaimView): JiananClaimAction {
     view.wallCount,
     extras,
   )
+  // 吃碰前先按当前手牌与桌面形势定计划，再用叠了计划的牌风评估吃碰收益。
+  const plan = persona
+    ? tablePlanFor({
+      hand: view.hand,
+      jokers: view.jokers,
+      exposedMelds: view.exposedMelds,
+      opponents: view.opponents,
+      selfDiscards: view.selfDiscards,
+      wallCount: view.wallCount,
+      style: view.style,
+      situation: view.situation,
+      ready: baseline.ready,
+      shanten: baseline.ready ? 0 : Math.max(1, baseline.progress.shanten),
+    })
+    : null
+  if (plan) extras.style = applyPlanToStyle(view.style, plan)
   const candidates: Array<{
     action: Exclude<JiananClaimAction, { kind: 'pass' }>
     quality: DiscardQuality
@@ -463,6 +665,8 @@ export function decideClaim(view: JiananClaimView): JiananClaimAction {
       }
       if (candidate.quality.ready) return true
       if (baseline.ready) return false
+      // 防守计划下不乱开副露：除非这一手能直接听牌，否则宁可过。
+      if (plan?.id === 'guard') return false
       // 拟人积极：一向听/二向听时能为明显提速/提质量开副露，但不拆高潜力门清特殊牌型。
       if (baseline.specialScore >= 12) return false
       const candidateProgress = candidate.quality.progress
@@ -475,7 +679,32 @@ export function decideClaim(view: JiananClaimView): JiananClaimAction {
       return candidate.quality.structureScore > baseline.structureScore - 24 + (extras.style?.claimBias ?? 0)
     })
     .sort((a, b) => compareClaimQuality(b.quality, a.quality) || claimActionPriority(a.action) - claimActionPriority(b.action))[0]
-  return best?.action ?? { kind: 'pass' }
+  if (best) {
+    return finish(best.action, {
+      action: best.action.kind,
+      plan: plan?.id ?? null,
+      ready: best.quality.ready,
+      shanten: best.quality.progress.shanten,
+      waitKinds: best.quality.waits.length,
+      danger: best.quality.danger,
+      candidates: candidates.length,
+      topGap: Math.max(0, best.quality.structureScore - baseline.structureScore),
+    })
+  }
+  // 过牌：没得选就飞快；有候选但都差一截时，差得越少停得越久（topGap 越小）。
+  let closest = 32
+  for (const candidate of candidates) {
+    closest = Math.min(closest, Math.abs(candidate.quality.structureScore - baseline.structureScore))
+  }
+  return finish({ kind: 'pass' }, {
+    action: 'pass',
+    plan: plan?.id ?? null,
+    ready: baseline.ready,
+    shanten: baseline.ready ? 0 : Math.max(1, baseline.progress.shanten),
+    waitKinds: baseline.waits.length,
+    candidates: candidates.length,
+    topGap: candidates.length ? closest : 99,
+  })
 }
 
 function claimActionPriority(action: Exclude<JiananClaimAction, { kind: 'pass' }>) {
@@ -504,6 +733,10 @@ interface DiscardQuality {
   netScore: number
   /** 不含「弃牌安全度 / 危险度」的结构分：用于吃碰前后同口径比较，避免为了打出安全张而硬吃硬碰。 */
   structureScore: number
+  /** 这张牌的放炮危险分（越高越危险；无对手信息为 0）。 */
+  danger: number
+  /** 这张牌的牌值/番型/博精相关分（越大越像做大牌；仅拟人模式计算）。 */
+  valueScore: number
   progress: HandProgress
 }
 
@@ -524,6 +757,8 @@ interface DiscardExtras {
   kongBloom?: boolean
   /** 可选：打法风格调参（本机回放统计出的习惯卡换算）；不传则与原来完全一致。 */
   style?: PlayStyleTuning | null
+  /** 可选：桌面金钱形势（本家与其余三家的余额/积分）。 */
+  situation?: TableSituation | null
 }
 
 function jiananProgress(
@@ -621,6 +856,8 @@ function currentHandQuality(
     safetyScore: 0,
     netScore,
     structureScore: netScore,
+    danger: 0,
+    valueScore: 0,
     progress: effectiveProgress,
   }
 }
@@ -747,6 +984,8 @@ function discardQuality(
   const safetyBonus = safetyScore * (lateGame && ready ? 4 : 2)
   let netScore = attackScore + safetyBonus
   let dangerPenalty = 0
+  let dangerScore = 0
+  let valueScore = 0
   if (persona) {
     const valueBonus = handValueBonus({
       hand: afterDiscard, jokers, selfDiscards: selfAfter, weightedPatternBonus: patternInfo!.weightedBonus,
@@ -759,6 +998,7 @@ function discardQuality(
       selfDiscards: selfAfter,
     }
     const danger = discardDanger(discarded, readContext)
+    dangerScore = danger
     // 带精听牌已能靠封顶放行时，手里的精是合法万能牌而非累赘，不再奖励继续弃精刷倍数；
     // 只有为转成德国（或无精听牌）而弃精时才给「主动弃精」加成。
     const floatBonus = isJokerDiscard && !effectiveState.capReady
@@ -767,6 +1007,7 @@ function discardQuality(
         postShanten: effectiveShanten, postReady: ready,
       })
       : 0
+    valueScore = valueBonus + floatBonus
     const efficiency = ready ? 0 : progressValue(effectiveProgress) + shapeValue(afterDiscard, jokers) * 0.35
     const style = extras.style
     dangerPenalty = danger * dangerWeight(ready, effectiveShanten, wallCount) * (style?.dangerScale ?? 1)
@@ -784,6 +1025,8 @@ function discardQuality(
     safetyScore,
     netScore,
     structureScore: netScore - safetyBonus + dangerPenalty,
+    danger: dangerScore,
+    valueScore,
     progress: effectiveProgress,
   }
 }
@@ -812,8 +1055,160 @@ function publicSafetyScore(tile: TileType, publicTiles: TileType[], upperLastDis
   return score
 }
 
-function remainingCount(tile: TileType, visibleTiles: TileType[]) {
-  return Math.max(0, 4 - matchingCount(visibleTiles, tile))
+function remainingCount(tile: TileType, visibleTiles: readonly TileType[]) {
+  let seen = 0
+  for (const visible of visibleTiles) if (visible === tile) seen += 1
+  return Math.max(0, 4 - seen)
+}
+
+export interface ValueNetHandInput {
+  /** 候选弃牌后的手牌（13 张或更少）。 */
+  hand: readonly TileType[]
+  /** 刚打出的牌（用于危险度与弃精特征）。 */
+  discarded?: TileType
+  exposedMelds: number
+  jokers: TileType[]
+  visibleTiles?: readonly TileType[]
+  publicTiles?: readonly TileType[]
+  selfDiscards?: readonly TileType[]
+  wallCount?: number
+  opponents?: readonly OpponentView[]
+  situation?: TableSituation | null
+  exposedTripletMeldCount?: number
+  kongBloom?: boolean
+  rulesetId?: string
+  jokerSubstitutes?: readonly TileType[]
+}
+
+/**
+ * 抽取「某候选弃牌之后」的局面特征（与训练采样共用同一函数，保证线上线下同分布）。
+ * 会重算一次向听/进张，只在启用价值网络且候选分接近时调用。
+ */
+export function valueNetFeaturesForHand(input: ValueNetHandInput): number[] {
+  const rulesetId = input.rulesetId ?? JIANAN_RULESET.id
+  const jokerSubstitutes = input.jokerSubstitutes ?? ['white']
+  const jokers = input.jokers
+  const exposedMelds = input.exposedMelds
+  const hand = [...input.hand]
+  const visibleTiles = [...(input.visibleTiles ?? hand)]
+  const publicTiles = [...(input.publicTiles ?? [])]
+  const selfDiscards = [...(input.selfDiscards ?? [])]
+  const wallCount = input.wallCount ?? 99
+  const waits = aiWaitingTiles(hand, exposedMelds, jokers, rulesetId, jokerSubstitutes)
+  const effectiveRemaining = waits.reduce((total, tile) => total + remainingCount(tile, visibleTiles), 0)
+  const progress = jiananProgress(hand, exposedMelds, jokers, visibleTiles, rulesetId, jokerSubstitutes)
+  const patternInfo = patternPotentialInfo(hand, exposedMelds, jokers)
+  const discarded = input.discarded
+  const isJokerDiscard = discarded !== undefined && jokers.includes(discarded)
+  const selfAfter = isJokerDiscard ? [...selfDiscards, discarded] : selfDiscards
+  const effectiveState = effectiveReadyState(rulesetId, jokers, hand, exposedMelds, waits, progress.shanten, {
+    selfDiscards: selfAfter,
+    exposedTripletMeldCount: input.exposedTripletMeldCount,
+    kongBloom: input.kongBloom,
+  })
+  const effectiveProgress: HandProgress = { ...progress, shanten: effectiveState.shanten, waits }
+  const valueBonus = handValueBonus({
+    hand, jokers, selfDiscards: selfAfter, weightedPatternBonus: patternInfo.weightedBonus,
+  })
+  const floatBonus = isJokerDiscard && !effectiveState.capReady
+    ? jokerFloatBonus({
+      handAfter: hand, jokers, selfDiscardsAfter: selfAfter,
+      postShanten: effectiveState.shanten, postReady: effectiveState.ready,
+    })
+    : 0
+  const danger = discarded !== undefined
+    ? discardDanger(discarded, {
+      opponents: input.opponents,
+      visibleTiles,
+      publicTiles,
+      wallCount: input.wallCount,
+      selfDiscards: selfAfter,
+    })
+    : 0
+  const others = input.situation?.opponentScores ?? []
+  const scoreDiff = input.situation && others.length
+    ? input.situation.myScore - others.reduce((sum, value) => sum + value, 0) / others.length
+    : 0
+  const state: ValueFeatureState = {
+    hand,
+    jokers,
+    progress: effectiveProgress,
+    ready: effectiveState.ready,
+    effectiveRemaining,
+    specialScore: patternInfo.specialScore,
+    valueScore: valueBonus + floatBonus,
+    exposedMelds,
+    exposedTripletMeldCount: input.exposedTripletMeldCount ?? 0,
+    wallCount,
+    threat: maxOpponentThreat(input.opponents, input.wallCount),
+    danger,
+    scoreDiff,
+    selfDiscardCount: selfAfter.length,
+    boJingMultiplier: boJingMultiplierFromRiver(selfAfter, jokers),
+    discardedIsJoker: isJokerDiscard,
+  }
+  return extractValueFeatures(state)
+}
+
+/**
+ * 一向听的「高质量进张」：普通 ukeire 只数摸到哪些牌能降向听，不管摸进后听口宽窄。
+ * 这里对每个有效进张实际模拟「摸入 → 挑最优弃牌 → 得到最终听牌」，按后续活张数
+ * 折算权重（听 6 张的进张比听 1 张嵌张更值钱），再乘该进张的剩余张数。
+ * 只在向听=1 时启用，返回与 ukeire 同量纲的加权值；没有有效进张时原样返回。
+ */
+export function oneShantenQualityUkeire(
+  hand: readonly TileType[],
+  progress: HandProgress,
+  visibleTiles: readonly TileType[],
+  exposedMelds: number,
+  jokers: TileType[],
+  rulesetId: string,
+  jokerSubstitutes: readonly TileType[],
+): number {
+  if (progress.shanten !== 1 || !progress.effectiveTiles.length) return progress.ukeire
+  const progressOptions = {
+    exposedMelds,
+    wildcardTiles: [...wildcardSet(jokers, jokerSubstitutes)],
+    waitingTiles: (tiles: TileType[], exposed: number) => aiWaitingTiles(tiles, exposed, jokers, rulesetId, jokerSubstitutes),
+    specialHands: true,
+  }
+  const liveCache = new Map<TileType, number>()
+  const liveOf = (tile: TileType) => {
+    const cached = liveCache.get(tile)
+    if (cached !== undefined) return cached
+    const count = remainingCount(tile, visibleTiles)
+    liveCache.set(tile, count)
+    return count
+  }
+  let weighted = 0
+  for (const { tile, remaining } of progress.effectiveTiles) {
+    if (remaining <= 0) continue
+    const drawn = [...hand, tile]
+    const hasOrdinary = drawn.some((other) => !jokers.includes(other))
+    let bestLive = 0
+    const tried = new Set<TileType>()
+    for (let index = 0; index < drawn.length; index += 1) {
+      const discard = drawn[index]
+      if (tried.has(discard)) continue
+      if (hasOrdinary && jokers.includes(discard)) continue
+      tried.add(discard)
+      const rest = [...drawn.slice(0, index), ...drawn.slice(index + 1)]
+      // 先用结构向听快速筛掉「弃后还没听」的分支，只有确实听牌才去算听口活张。
+      if (handShapeShanten(rest, progressOptions) !== 0) continue
+      const waits = aiWaitingTiles(rest, exposedMelds, jokers, rulesetId, jokerSubstitutes)
+      if (!waits.length) continue
+      let live = 0
+      for (const wait of waits) {
+        // 这张进张已经摸进手里（随后弃掉别的牌），若恰好是听口要扣掉自己摸到的一张。
+        live += Math.max(0, liveOf(wait) - (wait === tile ? 1 : 0))
+      }
+      if (live > bestLive) bestLive = live
+    }
+    // 后续听口越宽越值钱：空听不计、平均 5 张活口约 1.55 倍权重，封顶 1.9 倍。
+    const factor = bestLive > 0 ? 0.7 + Math.min(1.2, bestLive / 8) : 0.15
+    weighted += remaining * factor
+  }
+  return Math.round(weighted * 100) / 100
 }
 
 /** 特殊牌型潜力：十三烂/七星十三烂、七对子，取最高方向。 */
@@ -867,8 +1262,16 @@ interface DiscardOptions {
   /** 是否杠上开花（封顶放行估值算上 ×2）。 */
   kongBloom?: boolean
   style?: PlayStyleTuning | null
+  /** 可选：桌面金钱形势（本家与其余三家的余额/积分）。 */
+  situation?: TableSituation | null
+  /** 可选：已定好的局内计划（decideTurn 预计算后传入，避免重复算向听）；不传则按上下文自动定。 */
+  plan?: AiPlan | null
+  /** 小型价值网络权重（>0 启用）：候选分差接近时按价值网络估计的长期收益修正排序。 */
+  valueNet?: number | null
   /** 刚吃/碰进来的牌：尽量不原样打出（避免「吃一条打一条」的观感）。 */
   avoidTile?: TileType
+  /** 可选：记录本次弃牌的真实评估事实（停顿节奏/气泡用），不传不记录。 */
+  trace?: DiscardTrace
 }
 
 export function chooseDiscardIndex(
@@ -878,6 +1281,29 @@ export function chooseDiscardIndex(
   options: DiscardOptions = {},
 ): number {
   const persona = options.persona === true
+  const exposedMelds = options.exposedMelds ?? 0
+  const rulesetId = options.rulesetId ?? JIANAN_RULESET.id
+  const jokerSubstitutes = options.jokerSubstitutes ?? ['white']
+  // 局内计划：调用方传入则直接用；直接调用本函数（测试/兜底）时按对局上下文补算。
+  const plan = options.plan !== undefined
+    ? options.plan
+    : persona && hasTableContext({ opponents: options.opponents, style: options.style, situation: options.situation })
+      ? (() => {
+        const ready = options.exposedMelds != null ? hasReadyDiscard(hand, exposedMelds, jokers) : false
+        return tablePlanFor({
+          hand,
+          jokers,
+          exposedMelds,
+          opponents: options.opponents,
+          selfDiscards: options.selfDiscards,
+          wallCount: options.wallCount,
+          style: options.style,
+          situation: options.situation,
+          ready,
+          shanten: ready ? 0 : bestDiscardShanten(hand, exposedMelds, jokers, rulesetId, jokerSubstitutes),
+        })
+      })()
+      : null
   const extras: DiscardExtras = {
     persona,
     rulesetId: options.rulesetId,
@@ -889,7 +1315,7 @@ export function chooseDiscardIndex(
     jokerSubstitutes: options.jokerSubstitutes,
     exposedTripletMeldCount: options.exposedTripletMeldCount,
     kongBloom: options.kongBloom,
-    style: options.style,
+    style: applyPlanToStyle(options.style, plan),
   }
   // 拟人积极模式把精牌也放进候选：手牌有精当万能牌不能胡，打完精仍保持听牌/一向听就主动弃精转德国或吃博精倍率。
   const rawCandidates = persona
@@ -947,6 +1373,177 @@ export function chooseDiscardIndex(
     if (a.quality && b.quality) return compareQuality(b.quality, a.quality) || a.score - b.score
     return a.score - b.score
   })
-  return shortlist[0]?.index ?? 0
+  // 精确牌效只在「前两名都是一向听且分差很接近」时补算：按有效进张后续听口活张给进张加权，
+  // 避免每个候选都跑一遍「摸入→再择优弃牌」的嵌套枚举（那会让普通回合慢 2–3 倍）。
+  const tightTop = shortlist[0]?.quality && shortlist[1]?.quality
+    ? shortlist[0].quality.progress.shanten === 1
+      && shortlist[1].quality.progress.shanten === 1
+      && !shortlist[0].quality.ready && !shortlist[1].quality.ready
+      && Math.abs(shortlist[0].quality.netScore - shortlist[1].quality.netScore) <= 20
+    : false
+  if (persona && tightTop && options.exposedMelds != null) {
+    let touched = false
+    for (const item of shortlist.slice(0, 2)) {
+      const quality = item.quality
+      if (!quality || quality.ready || quality.progress.shanten !== 1 || !quality.progress.effectiveTiles.length) continue
+      const afterDiscard = hand.filter((_, candidateIndex) => candidateIndex !== item.index)
+      const refined = oneShantenQualityUkeire(
+        afterDiscard, quality.progress, options.visibleTiles ?? hand, exposedMelds, jokers, rulesetId, jokerSubstitutes,
+      )
+      const before = Math.min(quality.progress.ukeire, 64)
+      const after = Math.min(refined, 64)
+      const delta = (after - before) * 1.2 * (extras.style?.efficiencyScale ?? 1)
+      if (delta !== 0) {
+        item.quality = { ...quality, netScore: quality.netScore + delta, structureScore: quality.structureScore + delta }
+        touched = true
+      }
+    }
+    if (touched) {
+      shortlist.sort((a, b) => {
+        if (a.quality && b.quality) return compareQuality(b.quality, a.quality) || a.score - b.score
+        return a.score - b.score
+      })
+    }
+  }
+  // 小型价值网络：候选分接近时，用离线训练的小网络估计「弃这张后的长期净收益」，
+  // 把相对首选候选的价值差加到候选分上（只评估前 4 名，代价是一次小矩阵乘 + 特征重算）。
+  if (persona && options.valueNet != null && options.valueNet > 0 && shortlist.length > 1 && options.exposedMelds != null) {
+    const weight = options.valueNet
+    let reference: number | null = null
+    let touched = false
+    for (const item of shortlist.slice(0, 4)) {
+      if (!item.quality) continue
+      const afterDiscard = hand.filter((_, candidateIndex) => candidateIndex !== item.index)
+      const discarded = hand[item.index]
+      const quality = item.quality
+      // 复用候选质量里已经算好的向听/进张/牌值/危险，避免再跑一遍重枚举（与训练采样口径一致）。
+      const isJokerDiscard = jokers.includes(discarded)
+      const selfAfter = isJokerDiscard ? [...(options.selfDiscards ?? []), discarded] : [...(options.selfDiscards ?? [])]
+      const otherScores = options.situation?.opponentScores ?? []
+      const scoreDiff = options.situation && otherScores.length
+        ? options.situation.myScore - otherScores.reduce((sum, value) => sum + value, 0) / otherScores.length
+        : 0
+      const features = extractValueFeatures({
+        hand: afterDiscard,
+        jokers,
+        progress: quality.progress,
+        ready: quality.ready,
+        effectiveRemaining: quality.effectiveRemaining,
+        specialScore: quality.specialScore,
+        valueScore: quality.valueScore,
+        exposedMelds: options.exposedMelds,
+        exposedTripletMeldCount: options.exposedTripletMeldCount ?? 0,
+        wallCount: options.wallCount ?? 99,
+        threat: maxOpponentThreat(options.opponents, options.wallCount),
+        danger: quality.danger,
+        scoreDiff,
+        selfDiscardCount: selfAfter.length,
+        boJingMultiplier: boJingMultiplierFromRiver(selfAfter, jokers),
+        discardedIsJoker: isJokerDiscard,
+      })
+      const value = valueNetScore(features)
+      if (reference === null) reference = value
+      const delta = (value - reference) * weight
+      if (delta !== 0) {
+        item.quality = {
+          ...item.quality,
+          netScore: item.quality.netScore + delta,
+          structureScore: item.quality.structureScore + delta,
+        }
+        touched = true
+      }
+    }
+    if (touched) {
+      shortlist.sort((a, b) => {
+        if (a.quality && b.quality) return compareQuality(b.quality, a.quality) || a.score - b.score
+        return a.score - b.score
+      })
+    }
+  }
+  const best = shortlist[0]
+  const bestQuality = best?.quality
+  const secondQuality = shortlist[1]?.quality
+  const topGap = bestQuality && secondQuality
+    ? Math.max(0, bestQuality.netScore - secondQuality.netScore)
+    : 32
+  const record = (item: (typeof shortlist)[number] | undefined, changedBy: DiscardTrace['changedBy']) => {
+    const trace = options.trace
+    if (!trace) return
+    trace.plan = plan?.id ?? null
+    trace.ready = item?.quality?.ready ?? false
+    trace.shanten = item?.quality?.progress.shanten ?? 2
+    trace.waitKinds = item?.quality?.waits.length ?? 0
+    trace.danger = item?.quality?.danger ?? 0
+    trace.candidates = candidates.length
+    trace.topGap = topGap
+    trace.changedBy = changedBy
+  }
+  if (persona && plan && bestQuality) {
+    // 防守计划：在同向听/同听牌状态、且总分只差一小截的候选里，改挑放炮危险最低的那张。
+    // 这是「先定这一局怎么打」落到动作上的关键：不是每张牌孤立算分，而是宁可少进一点张也先保安全。
+    if (plan.id === 'guard') {
+      const safePool = shortlist.filter((item) => {
+        if (!item.quality) return false
+        if (item.quality.ready !== bestQuality.ready) return false
+        if (!item.quality.ready && item.quality.progress.shanten !== bestQuality.progress.shanten) return false
+        return item.quality.netScore >= bestQuality.netScore - 18
+      })
+      if (safePool.length > 1) {
+        const safest = [...safePool].sort((a, b) => (
+          a.quality!.danger - b.quality!.danger
+          || b.quality!.netScore - a.quality!.netScore
+          || a.index - b.index
+        ))[0]
+        if (safest) {
+          record(safest, safest.index === best?.index ? null : 'guard')
+          return safest.index
+        }
+      }
+    }
+    // 做大牌计划：在分数接近（≤10 分）的同类候选里，改挑牌值/番型/博精更高的那张。
+    if (plan.id === 'big') {
+      const valuePool = shortlist.filter((item) => {
+        if (!item.quality) return false
+        if (item.quality.ready !== bestQuality.ready) return false
+        if (!item.quality.ready && item.quality.progress.shanten !== bestQuality.progress.shanten) return false
+        return item.quality.netScore >= bestQuality.netScore - 10
+      })
+      if (valuePool.length > 1) {
+        const richest = [...valuePool].sort((a, b) => (
+          b.quality!.valueScore - a.quality!.valueScore
+          || b.quality!.netScore - a.quality!.netScore
+          || a.index - b.index
+        ))[0]
+        if (richest) {
+          record(richest, richest.index === best?.index ? null : 'big')
+          return richest.index
+        }
+      }
+    }
+  }
+  // 混合策略（性格）：分差落在计划窗口内、且向听/听牌状态相同的第二/第三候选，按性格概率换牌。
+  // 用「随机数落在尾部才触发」的写法：注入 () => 0 的确定性调用/测试永远不触发，保持原结果。
+  if (persona && plan && bestQuality && plan.mixChance > 0 && shortlist.length > 1) {
+    const roll = random()
+    if (roll > 1 - plan.mixChance) {
+      const pool = shortlist.slice(1).filter((item) => {
+        if (!item.quality) return false
+        if (item.quality.ready !== bestQuality.ready) return false
+        if (!item.quality.ready && item.quality.progress.shanten !== bestQuality.progress.shanten) return false
+        return bestQuality.netScore - item.quality.netScore <= plan.mixWindow
+      })
+      if (pool.length) {
+        const pick = Math.min(pool.length - 1, Math.floor(random() * Math.min(pool.length, 3)))
+        const mixed = pool[Math.max(0, pick)] ?? best
+        if (mixed) {
+          record(mixed, mixed.index === best?.index ? null : 'mix')
+          return mixed.index
+        }
+        return best!.index ?? 0
+      }
+    }
+  }
+  record(best, null)
+  return best?.index ?? 0
 }
 
