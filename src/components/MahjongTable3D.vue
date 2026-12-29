@@ -26,7 +26,7 @@ import { createDiscardRedraw } from './table/three/discardRedraw'
 import { TABLE_LAYOUT } from '../game/core/presentation/tableLayout'
 import { splitWinningTile, winDisplayLayout } from '../game/core/presentation/winEffect'
 import { createWinEffectPresenter } from './table/three/winEffectPresenter'
-import { ownWinTileWorldPosition, seatWinTileLayout } from './table/three/ownWinTileLayout'
+import { ownWinTileLayout, seatWinTileLayout } from './table/three/ownWinTileLayout'
 import { createTableTilePresenter } from './table/three/tableTilePresenter'
 import { tileMarkerFor } from './table/three/tileMarker'
 import type { TableProps } from './table/three/tableRenderTypes'
@@ -89,38 +89,7 @@ const TILE_GAP_OFFSET = TABLE_LAYOUT.tilePitch    // 手牌间隙和加杠偏移
 const POINT_GAP_OFFSET = TABLE_LAYOUT.sourcePitch  // 副露指向的偏移量
 const WALL_DEAL_ORIGIN_Y = 1.1  // 发牌从牌山 head 槽位上方起飞的初始高度（略高于两墩牌顶）
 
-// 本家胡牌张不放右下角：按实际手牌一排的屏幕位置，贴到这一排正上方居中。
-// 读的是真实手牌槽位（副露左移、不同视口宽度都会跟着对齐）；量不到 DOM 时回退静态胡牌位。
-function ownHandWinLayout() {
-  if (!camera || !renderer?.domElement) return null
-  const rack = document.querySelector('.game-table-hud .hand-rack')
-  if (!rack) return null
-  const canvasRect = renderer.domElement.getBoundingClientRect()
-  if (!(canvasRect.width > 0) || !(canvasRect.height > 0)) return null
-  let left = Infinity
-  let right = -Infinity
-  let top = Infinity
-  rack.querySelectorAll('.hand-tile-slot').forEach((slot) => {
-    const rect = slot.getBoundingClientRect()
-    if (!(rect.width > 0) || !(rect.height > 0)) return
-    left = Math.min(left, rect.left)
-    right = Math.max(right, rect.right)
-    top = Math.min(top, rect.top)
-  })
-  if (!Number.isFinite(left)) {
-    const rect = rack.getBoundingClientRect()
-    left = rect.left
-    right = rect.right
-    top = rect.top
-  }
-  const world = ownWinTileWorldPosition(camera, {
-    left: left - canvasRect.left, right: right - canvasRect.left, top: top - canvasRect.top,
-  }, { width: canvasRect.width, height: canvasRect.height })
-  if (!world) return null
-  // 胡牌特效 presenter 会再叠加 TILE_LAYER_Z，这里先抵消，落到 world.z。
-  return { x: world.x, y: world.y, z: world.z - TILE_LAYER_Z, rotation: 0 }
-}
-
+// 本家胡牌张：近侧 17 墩牌墙正上方居中（固定桌面位，不随 DOM 手牌架或窗口高度漂移）。
 // 其余三家胡牌：胡牌张放到该家摊开手牌一排正上方居中（与 tableTilePresenter 的手牌排布同源）。
 function opponentHandWinLayout(winnerIndex: number) {
   const player = props.players[winnerIndex]
@@ -137,13 +106,9 @@ function opponentHandWinLayout(winnerIndex: number) {
 }
 
 function resolveWinDisplayLayout(winnerIndex: number) {
-  if (winnerIndex === 0) {
-    const own = ownHandWinLayout()
-    if (own) return own
-  } else {
-    const seat = opponentHandWinLayout(winnerIndex)
-    if (seat) return seat
-  }
+  if (winnerIndex === 0) return ownWinTileLayout()
+  const seat = opponentHandWinLayout(winnerIndex)
+  if (seat) return seat
   return winDisplayLayout(winnerIndex)
 }
 

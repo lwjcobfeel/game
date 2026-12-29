@@ -1,17 +1,21 @@
-import * as THREE from 'three'
 import { meldDisplayTiles, meldSourceTileIndex } from '../../../game/core/rules/rules'
 import { concealedMeldClear, concealedSideX, TABLE_LAYOUT } from '../../../game/core/presentation/tableLayout'
 import { TABLE_TILE_LENGTH } from '../../../game/core/presentation/tableLiftSlots'
+import { wallStackSlot } from '../../../game/core/rules/wallLayout'
 import type { Meld } from '../../../game/core/contracts/types'
 
 /** 胡牌张在桌面平面上的高度（与 seatTableLayout(...).win.y 一致）。 */
 export const OWN_WIN_TILE_PLANE_Y = .31
-/** 牌平放时沿屏幕纵向（桌面 z）的投影长度：牌体长边 .94。 */
-const WIN_TILE_DEPTH = TABLE_TILE_LENGTH
-/** 胡牌张底边与手牌上沿保留的像素间隙。 */
-const RACK_GAP_PX = 10
 /** 其余三家：胡牌张与摊开手牌一排之间保留的桌面间隙。 */
 const SEAT_RACK_GAP = .1
+/**
+ * 本家胡牌张与近侧 17 墩牌墙前缘之间保留的桌面间隙（世界单位）。
+ * 落点取近侧牌墙（牌墙环南侧，z 最大的一条）正上方居中，处于牌河与牌墙之间的空带，
+ * 不再跟随底部 2D 手牌架的高度浮动（矮窗口下手牌架会上移压住牌墙，胡牌张也会跟着落到墙上）。
+ */
+const OWN_WIN_TILE_WALL_GAP = .63
+/** 展示层叠加的牌层 z 偏移（与 MahjongTable3D 的 TILE_LAYER_Z 一致）。 */
+const TILE_LAYER_Z = -1
 
 export interface WinTileLayout {
   x: number
@@ -20,56 +24,20 @@ export interface WinTileLayout {
   rotation: number
 }
 
-export interface RackPixelBounds {
-  left: number
-  right: number
-  top: number
-}
-
-export interface CanvasPixelSize {
-  width: number
-  height: number
-}
-
 /**
- * 本家胡牌张的落点：手牌一排正上方居中（屏幕位置换算回桌面平面 y=OWN_WIN_TILE_PLANE_Y）。
- * 返回世界坐标；手牌区缺失或相机不可用时返回 null（调用方回退到静态胡牌位）。
+ * 本家胡牌张落点：近侧 17 墩牌墙正上方居中（屏幕下方红框位置）。
+ * 返回牌层坐标（z 未叠加 TILE_LAYER_Z，由 winEffectPresenter 统一叠加）。
  */
-export function ownWinTileWorldPosition(
-  camera: THREE.PerspectiveCamera,
-  rack: RackPixelBounds,
-  canvas: CanvasPixelSize,
-): { x: number; y: number; z: number } | null {
-  if (!(rack.right > rack.left) || !(canvas.width > 0) || !(canvas.height > 0)) return null
-  camera.updateMatrixWorld()
-  const raycaster = new THREE.Raycaster()
-  const onPlane = (px: number, py: number) => {
-    const ndc = new THREE.Vector2((px / canvas.width) * 2 - 1, 1 - (py / canvas.height) * 2)
-    raycaster.setFromCamera(ndc, camera)
-    const direction = raycaster.ray.direction
-    if (Math.abs(direction.y) < 1e-6) return null
-    const t = (OWN_WIN_TILE_PLANE_Y - raycaster.ray.origin.y) / direction.y
-    if (!(t > 0)) return null
-    return raycaster.ray.origin.clone().addScaledVector(direction, t)
+export function ownWinTileLayout(): WinTileLayout {
+  // 近侧牌墙墩位中心 z（世界坐标），前缘再往牌桌中心让半张牌长。
+  const nearWallZ = wallStackSlot(0).z
+  const worldZ = nearWallZ - TABLE_TILE_LENGTH - OWN_WIN_TILE_WALL_GAP
+  return {
+    x: 0,
+    y: OWN_WIN_TILE_PLANE_Y,
+    z: worldZ - TILE_LAYER_Z,
+    rotation: 0,
   }
-  const toPixel = (point: THREE.Vector3) => {
-    const projected = point.clone().project(camera)
-    return {
-      x: (projected.x + 1) / 2 * canvas.width,
-      y: (1 - projected.y) / 2 * canvas.height,
-    }
-  }
-  const centerX = (rack.left + rack.right) / 2
-  // 先把「手牌上沿 - 间隙」当作牌底边，量出牌在屏幕上的纵向投影高度，再把牌心摆到其正上方。
-  const bottomEdge = onPlane(centerX, rack.top - RACK_GAP_PX)
-  if (!bottomEdge) return null
-  const topEdge = bottomEdge.clone()
-  topEdge.z -= WIN_TILE_DEPTH
-  const heightPx = Math.abs(toPixel(bottomEdge).y - toPixel(topEdge).y)
-  if (!(heightPx > 0)) return null
-  const hit = onPlane(centerX, rack.top - RACK_GAP_PX - heightPx / 2)
-  if (!hit) return null
-  return { x: hit.x, y: OWN_WIN_TILE_PLANE_Y, z: hit.z }
 }
 
 /** 副露带沿各家的手牌轴占用的长度（与 tableTilePresenter 手牌排布一致）。 */
