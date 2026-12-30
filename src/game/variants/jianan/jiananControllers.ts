@@ -15,6 +15,12 @@ import type { OpponentView } from './aiRead'
 import type { TableSituation } from './aiPlan'
 import { createHandAiState, type HandAiState } from './aiHandSession'
 import {
+  admitAiBubble,
+  createAiBubbleGateState,
+  resetAiBubbleGateState,
+  type AiBubbleGateState,
+} from './aiBubbleGate'
+import {
   settingsOfExperiment,
   type AiStrategyParams,
   type JiananAiExperiment,
@@ -391,6 +397,8 @@ export class JiananAiController implements JiananController {
   /** 每手牌一个会话：连续意图 / 路线惯性 / 对手记忆，跨回合保留、换局清空。 */
   private handState: HandAiState | null = null
   private handRoundId: number | undefined
+  /** key 模式气泡节流状态：每手牌重新计数，避免每打一张牌都冒泡。 */
+  private bubbleGate: AiBubbleGateState = createAiBubbleGateState()
 
   constructor(
     private delays: ThinkDelays = JIANAN_AI_DELAYS,
@@ -598,12 +606,14 @@ export class JiananAiController implements JiananController {
   reset(): void {
     this.handState = null
     this.handRoundId = undefined
+    resetAiBubbleGateState(this.bubbleGate)
   }
 
   /** 取当前手牌会话；显式 roundId 变化时视为新的一局并重建。 */
   private sessionFor(roundId?: number, params?: AiStrategyParams): HandAiState {
     if (roundId !== undefined && this.handRoundId !== undefined && roundId !== this.handRoundId) {
       this.handState = null
+      resetAiBubbleGateState(this.bubbleGate)
     }
     if (roundId !== undefined) this.handRoundId = roundId
     if (!this.handState) this.handState = createHandAiState(this.getStyle(), undefined, params)
@@ -624,7 +634,10 @@ export class JiananAiController implements JiananController {
   }
 
   private publishThought(thought: AiThought | null | undefined) {
-    if (!thought || !thought.text || !this.onThought) return
+    if (!this.onThought) return
+    const mode = this.strategySettings().params.bubbleMode
+    if (!admitAiBubble(thought, mode, this.bubbleGate)) return
+    if (!thought || !thought.text) return
     this.onThought(thought)
   }
 

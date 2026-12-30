@@ -26,6 +26,10 @@ describe('气泡节奏（full / key / off）', () => {
     expect(composeThought(facts({ shanten: 1, bubbleMode: 'key' })).text).toBe('')
     expect(composeThought(facts({ changedBy: 'mix', bubbleMode: 'key' })).text).toBe('')
     expect(composeThought(facts({ changedBy: 'mistake', bubbleMode: 'key' })).text).toBe('')
+    // key 模式不把「做大牌」和吃当成需要单独冒泡的转折点
+    expect(composeThought(facts({ changedBy: 'big', bubbleMode: 'key' })).text).toBe('')
+    expect(composeThought(facts({ action: 'chi', bubbleMode: 'key' })).text).toBe('')
+    expect(composeThought(facts({ action: 'peng', bubbleMode: 'key' })).text).toContain('碰')
 
     expect(composeThought(facts({ ready: true, shanten: 0, bubbleMode: 'key' })).text).toContain('听牌')
     expect(composeThought(facts({ danger: 8, bubbleMode: 'key' })).text).toContain('悬')
