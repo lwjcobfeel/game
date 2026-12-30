@@ -14,6 +14,12 @@ import { createPendingAction } from '../../shared/runtime/pendingAction'
 import type { OpponentView } from './aiRead'
 import type { TableSituation } from './aiPlan'
 import { createHandAiState, type HandAiState } from './aiHandSession'
+import {
+  settingsOfExperiment,
+  type AiStrategyParams,
+  type JiananAiExperiment,
+  type ResolvedAiStrategy,
+} from './aiStrategyConfig'
 import type { PlayStyleTuning } from '../../shared/ai/playStyle'
 import {
   composeThought,
@@ -373,26 +379,7 @@ export class JiananHumanController implements JiananController {
 /** 小型价值网络默认权重：价值每差 1（约 300 元期望）折算为这么多候选分。 */
 export const DEFAULT_VALUE_NET_WEIGHT = 150
 
-/**
- * 对照实验开关（离线 A/B 模拟与单测用）；生产不传，走默认配置。
- */
-export interface JiananAiExperiment {
-  /**
-   * 小型价值网络：true 用默认权重；数字为自定义权重（候选分/每单位价值）；false/未传关闭。
-   * 只在弃牌候选分接近时生效，对吃碰/杠没有影响。
-   */
-  valueNet?: boolean | number
-}
-
-const DEFAULT_AI_SETTINGS: Required<JiananAiExperiment> = {
-  valueNet: false,
-}
-
-function settingsOf(experiment?: JiananAiExperiment): typeof DEFAULT_AI_SETTINGS {
-  return {
-    valueNet: experiment?.valueNet ?? DEFAULT_AI_SETTINGS.valueNet,
-  }
-}
+export type { JiananAiExperiment } from './aiStrategyConfig'
 
 function valueNetWeightOf(valueNet: JiananAiExperiment['valueNet']): number | null {
   if (typeof valueNet === 'number') return valueNet > 0 ? valueNet : null
@@ -414,14 +401,24 @@ export class JiananAiController implements JiananController {
     private getSituation: () => TableSituation | null = () => null,
     /** 本席位 AI 冒出的「想法」（停顿节奏/气泡）；无头/测试不传则不产生。 */
     private onThought?: (thought: AiThought) => void,
-    /** 对照实验开关；生产不传。 */
-    private experiment?: JiananAiExperiment,
+    /** 对照实验开关/线上灰度来源；生产传函数在每次决策时按当前角色名解析，测试可传固定对象。 */
+    private experiment?: JiananAiExperiment | (() => JiananAiExperiment),
   ) {}
+
+  /** 取当前生效的实验配置（支持按角色动态灰度）。 */
+  private experimentNow(): JiananAiExperiment | undefined {
+    const source = this.experiment
+    return typeof source === 'function' ? source() : source
+  }
+
+  private strategySettings(): ResolvedAiStrategy {
+    return settingsOfExperiment(this.experimentNow())
+  }
 
   async requestTurn(ctx: JiananTurnContext): Promise<JiananTurnAction> {
     const baseDelay = ctx.kongBloom ? this.delays.afterKong : this.delays.turn
-    const settings = settingsOf(this.experiment)
-    const aiState = this.sessionFor(ctx.roundId)
+    const settings = this.strategySettings()
+    const aiState = settings.strategyV2 ? this.sessionFor(ctx.roundId, settings.params) : null
     // 决策放到 Web Worker：evaluateHandProgress 的 34 面枚举 × 多个候选在主线程会卡 50–125ms。
     // 传 rulesetId（可克隆），Worker 内还原规则集；Worker 不可用时自动回主线程同步计算。
     // 先算完再等：停顿长短由这一步的真实难度决定（废牌快、关键张慢；见 aiThought.ts）。
@@ -446,10 +443,12 @@ export class JiananAiController implements JiananController {
       situation: this.getSituation(),
       emitThought: Boolean(this.onThought),
       baseDelay,
-      valueNet: valueNetWeightOf(settings.valueNet),
+      valueNet: valueNetWeightOf(this.experimentNow()?.valueNet),
       aiState,
+      strategy: settings.strategyV2 ? settings.params : null,
     }, ctx.ruleset)
-    if (decision.aiState) this.handState = decision.aiState
+    if (settings.strategyV2 && decision.aiState) this.handState = decision.aiState
+    if (!settings.strategyV2) this.handState = null
     this.publishThought(decision.thought)
     await this.wait(decision.thought?.delayMs ?? baseDelay)
     return this.mapTurn(decision)
@@ -494,8 +493,9 @@ export class JiananAiController implements JiananController {
 
   async requestClaim(ctx: JiananClaimContext): Promise<JiananClaimAction> {
     const baseDelay = this.delays.claim
+    const settings = this.strategySettings()
     const decision = await runJiananAiClaim({
-      aiState: this.sessionFor(ctx.roundId),
+      aiState: settings.strategyV2 ? this.sessionFor(ctx.roundId, settings.params) : null,
       hand: ctx.hand,
       exposedMelds: ctx.exposedMelds,
       melds: ctx.melds,
@@ -518,8 +518,10 @@ export class JiananAiController implements JiananController {
       situation: this.getSituation(),
       emitThought: Boolean(this.onThought),
       baseDelay,
+      strategy: settings.strategyV2 ? settings.params : null,
     })
-    if (decision.aiState) this.handState = decision.aiState
+    if (settings.strategyV2 && decision.aiState) this.handState = decision.aiState
+    if (!settings.strategyV2) this.handState = null
     this.publishThought(decision.thought)
     await this.wait(decision.thought?.delayMs ?? baseDelay)
     if (decision.kind === 'gang') return { kind: 'gang' }
@@ -531,9 +533,10 @@ export class JiananAiController implements JiananController {
   async requestChi(ctx: JiananChiContext): Promise<JiananChiAction> {
     if (!ctx.chiOptions.length) return { kind: 'pass' }
     const baseDelay = this.delays.claim
+    const settings = this.strategySettings()
     // 吃也用同一套综合评估挑最合适的吃法；不划算就过。
     const decision = await runJiananAiClaim({
-      aiState: this.sessionFor(ctx.roundId),
+      aiState: settings.strategyV2 ? this.sessionFor(ctx.roundId, settings.params) : null,
       hand: ctx.hand,
       exposedMelds: ctx.exposedMelds ?? 0,
       melds: ctx.melds,
@@ -556,8 +559,10 @@ export class JiananAiController implements JiananController {
       situation: this.getSituation(),
       emitThought: Boolean(this.onThought),
       baseDelay,
+      strategy: settings.strategyV2 ? settings.params : null,
     })
-    if (decision.aiState) this.handState = decision.aiState
+    if (settings.strategyV2 && decision.aiState) this.handState = decision.aiState
+    if (!settings.strategyV2) this.handState = null
     this.publishThought(decision.thought)
     await this.wait(decision.thought?.delayMs ?? baseDelay)
     if (decision.kind === 'chi') return { kind: 'chi', meld: decision.meld }
@@ -596,12 +601,12 @@ export class JiananAiController implements JiananController {
   }
 
   /** 取当前手牌会话；显式 roundId 变化时视为新的一局并重建。 */
-  private sessionFor(roundId?: number): HandAiState {
+  private sessionFor(roundId?: number, params?: AiStrategyParams): HandAiState {
     if (roundId !== undefined && this.handRoundId !== undefined && roundId !== this.handRoundId) {
       this.handState = null
     }
     if (roundId !== undefined) this.handRoundId = roundId
-    if (!this.handState) this.handState = createHandAiState(this.getStyle())
+    if (!this.handState) this.handState = createHandAiState(this.getStyle(), undefined, params)
     return this.handState
   }
 
@@ -626,7 +631,9 @@ export class JiananAiController implements JiananController {
   /** 不经过 Worker 的简单动作（点炮胡/抢杠胡/吃碰杠）：按事实直接冒一句。 */
   private speak(action: 'win' | 'gang', baseDelay: number) {
     if (!this.onThought) return
-    const facts: ThoughtFacts = simpleFacts(action, baseDelay)
+    const facts: ThoughtFacts = simpleFacts(action, baseDelay, {
+      bubbleMode: this.strategySettings().params.bubbleMode,
+    })
     this.publishThought(composeThought(facts))
   }
 }

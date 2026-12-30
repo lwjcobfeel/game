@@ -15,6 +15,7 @@ import { JIANAN_RULESET } from './jiananRules'
 import type { OpponentView } from './aiRead'
 import type { TableSituation } from './aiPlan'
 import type { HandAiState } from './aiHandSession'
+import type { AiStrategyParams } from './aiStrategyConfig'
 import type { PlayStyleTuning } from '../../shared/ai/playStyle'
 
 export interface JiananAiTurnTaskView {
@@ -51,6 +52,8 @@ export interface JiananAiTurnTaskView {
   valueNet?: number | null
   /** 每手牌 AI 会话状态（纯 JSON 数据，可克隆）。 */
   aiState?: HandAiState | null
+  /** 策略参数（探索/惯性/记忆权重/气泡节奏/原型开关，纯数据可克隆）。 */
+  strategy?: Partial<AiStrategyParams> | null
 }
 
 export interface JiananAiClaimTaskView {
@@ -83,6 +86,8 @@ export interface JiananAiClaimTaskView {
   baseDelay?: number
   /** 每手牌 AI 会话状态（纯 JSON 数据，可克隆）。 */
   aiState?: HandAiState | null
+  /** 策略参数（探索/惯性/记忆权重/气泡节奏/原型开关，纯数据可克隆）。 */
+  strategy?: Partial<AiStrategyParams> | null
 }
 
 export type JiananAiWorkerRequest =

@@ -12,6 +12,7 @@ import { tileName } from '../../core/rules/tiles'
 import type { JiananController, JiananHumanBridge } from './jiananControllers'
 import { JiananAiController, JiananHumanController } from './jiananControllers'
 import { rivalTuningByName } from '../../core/local/rivalProfiles'
+import { productionAiExperiment } from './aiStrategyConfig'
 import { clearAiThoughts, publishAiThought } from './aiThoughts'
 import { createJiananHuman } from './jiananHuman'
 import { createJiananKong } from './jiananKong'
@@ -177,6 +178,8 @@ export function useJiananGame({
     },
     // 牌桌 AI 的停顿节奏与气泡：无头模式（模拟/测试）不产生，避免额外开销。
     headless ? undefined : (thought) => publishAiThought(seat, thought),
+    // 线上策略实验/灰度：每次决策按当前座位角色名解析（支持中途换对手后仍按新角色灰度）。
+    () => productionAiExperiment({ name: state.players[seat]?.name }),
   )
   // 复制一份：避免写穿调用方传进来的数组。
   const controllers: JiananController[] = suppliedControllers ? [...suppliedControllers] : [

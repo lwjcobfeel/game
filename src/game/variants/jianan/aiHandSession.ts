@@ -18,6 +18,8 @@ import {
   type HandRouteEvaluation,
   type HandRouteId,
 } from './aiRoutePlan'
+import { resolveStrategyParams, type AiStrategyParams } from './aiStrategyConfig'
+import { archetypeFromStyle, archetypeIntentBias, type AiArchetype } from './aiArchetype'
 
 export interface HandIntent {
   /** 牌效/听牌速度权重，1 为中性。 */
@@ -59,6 +61,8 @@ export interface HandAiState {
   intent: HandIntent
   /** 染手路线锁定的花色；其他路线为 null。 */
   focusSuit: SuitKey | null
+  /** 本手牌的角色行为原型（开局按角色性格确定，整局不变）。 */
+  archetype: AiArchetype
   memory: OpponentMemoryState
 }
 
@@ -75,6 +79,8 @@ export interface HandAdvanceInput {
   specialScore?: number
   style?: PlayStyleTuning | null
   situation?: TableSituation | null
+  /** 策略参数（新建会话与惯性/记忆权重用）；缺省按默认参数。 */
+  strategy?: Partial<AiStrategyParams> | null
 }
 
 export interface HandAdvanceResult {
@@ -145,7 +151,9 @@ export function updateOpponentMemory(
   opponents: readonly OpponentView[] | undefined,
   jokers: readonly TileType[],
   wallCount: number,
+  memoryWeight = 1,
 ): { state: OpponentMemoryState; threat: number } {
+  const weight = clamp01(memoryWeight)
   const oldSeats = previous?.seats ?? []
   const seats: OpponentMemoryNote[] = []
   let worst = 0
@@ -175,17 +183,20 @@ export function updateOpponentMemory(
         boJing,
       }
     } else {
-      const nextTenpaiTell = prior.tenpaiTell * 0.55 + profile.tenpaiTell * 0.45
+      // memoryWeight=0 时完全按本回合快照走，不保留旧记忆（离线对照/关闭记忆用）。
+      const nextTenpaiTell = weight * (prior.tenpaiTell * 0.55 + profile.tenpaiTell * 0.45)
+        + (1 - weight) * profile.tenpaiTell
       let focusSuit = prior.focusSuit
-      let focusConfidence = Math.max(0, prior.focusConfidence * 0.80)
+      let focusConfidence = Math.max(0, prior.focusConfidence * 0.80 * weight)
       if (profile.focusSuit) {
         if (prior.focusSuit === profile.focusSuit) {
-          focusConfidence = Math.max(0, Math.min(1, prior.focusConfidence * 0.6 + profile.focusConfidence * 0.45))
+          const smoothed = Math.max(0, Math.min(1, prior.focusConfidence * 0.6 + profile.focusConfidence * 0.45))
+          focusConfidence = weight * smoothed + (1 - weight) * profile.focusConfidence
         } else {
           // 新出现的强信号（例如刚副露转花色）优先；弱信号不急着覆盖旧判断。
-          if (profile.focusConfidence >= 0.5 || prior.focusConfidence < 0.25) {
+          if (profile.focusConfidence >= 0.5 || prior.focusConfidence * weight < 0.25) {
             focusSuit = profile.focusSuit
-            focusConfidence = profile.focusConfidence
+            focusConfidence = weight * profile.focusConfidence + (1 - weight) * profile.focusConfidence
           }
         }
       } else if (focusConfidence < 0.15) {
@@ -195,10 +206,10 @@ export function updateOpponentMemory(
       note = {
         discardsSeen: opponent.discards.length,
         meldsSeen: opponent.melds.length,
-        threat: Math.max(baseThreat, prior.threat * 0.88),
+        threat: Math.max(baseThreat, prior.threat * 0.88 * weight),
         tenpaiTell: nextTenpaiTell,
         focusSuit,
-        focusConfidence,
+        focusConfidence: clamp01(focusConfidence),
         boJing,
       }
     }
@@ -208,37 +219,62 @@ export function updateOpponentMemory(
   return { state: { seats }, threat: worst }
 }
 
-function initialIntent(style: PlayStyleTuning | null | undefined, swing: number): HandIntent {
+function intentWithArchetype(
+  intents: HandIntent,
+  archetype: AiArchetype,
+  enabled: boolean,
+): HandIntent {
+  if (!enabled) return intents
+  const bias = archetypeIntentBias(archetype)
+  return clampIntent({
+    speed: intents.speed + bias.speed,
+    value: intents.value + bias.value,
+    defense: intents.defense + bias.defense,
+    openness: intents.openness + bias.openness,
+    patience: intents.patience + bias.patience,
+  })
+}
+
+function initialIntent(
+  style: PlayStyleTuning | null | undefined,
+  swing: number,
+  archetype: AiArchetype,
+  useArchetype: boolean,
+): HandIntent {
   const traits = traitsFromTuning(style)
   const variation = 0.04 + traits.variation * 0.06
-  return clampIntent({
+  return intentWithArchetype({
     ...NEUTRAL_INTENT,
     speed: 1 + (traits.fast - 0.5) * 0.35,
     value: 1 + (traits.greedy - 0.5) * 0.40 + swing * variation,
     defense: 1 + (traits.cautious - 0.5) * 0.40 - swing * variation * 0.7,
     openness: 1 + (traits.aggressive - 0.5) * 0.35,
     patience: 1 + (traits.greedy - 0.5) * 0.30 - swing * variation * 0.4,
-  })
+  }, archetype, useArchetype)
 }
 
 /**
- * 新开一手牌：用角色性格生成初始意图，并给这手牌一个很小的个性摆动
+ * 新开一手牌：用角色性格 + 行为原型生成初始意图，并给这手牌一个很小的个性摆动
  * （同一角色不同手牌也会略有主动/保守差异）。只消耗一次随机数。
  */
 export function createHandAiState(
   style?: PlayStyleTuning | null,
   random: () => number = Math.random,
+  strategy?: Partial<AiStrategyParams> | null,
 ): HandAiState {
+  const params = resolveStrategyParams(strategy)
   const roll = Number.isFinite(random()) ? clamp01(random()) : 0.5
   const swing = roll * 2 - 1
+  const archetype = archetypeFromStyle(style)
   return {
     version: 1,
     turns: 0,
     route: 'fast',
     routeConfidence: 0.5,
     routeMargin: 0,
-    intent: initialIntent(style, swing),
+    intent: initialIntent(style, swing, archetype, params.archetype),
     focusSuit: null,
+    archetype,
     memory: emptyOpponentMemory(),
   }
 }
@@ -248,6 +284,8 @@ function targetIntent(
   style: PlayStyleTuning | null | undefined,
   input: HandAdvanceInput,
   threat: number,
+  archetype: AiArchetype,
+  useArchetype: boolean,
 ): HandIntent {
   const traits = traitsFromTuning(style)
   const wall = input.wallCount ?? 60
@@ -295,7 +333,7 @@ function targetIntent(
     next.value -= 0.12
     next.openness -= 0.36
   }
-  return clampIntent(next)
+  return intentWithArchetype(next, archetype, useArchetype)
 }
 
 interface RoutePlanBase {
@@ -338,12 +376,71 @@ export function buildAdaptivePlan(
   }
 }
 
-function routeThreshold(previous: HandRouteId, top: HandRouteId, topScore: number, ready: boolean): number {
+function routeThreshold(
+  previous: HandRouteId,
+  top: HandRouteId,
+  topScore: number,
+  ready: boolean,
+  inertia: number,
+): number {
   // 突发危险/刚听牌/从防守转攻允许更快切换；普通路线之间需要更高的证据。
   if (top === 'defend' && topScore >= 0.6 && !ready) return 0.03
   if (previous === 'defend' && (ready || top === 'fast')) return 0.03
   if (top === 'fast' && ready) return 0.03
-  return 0.10
+  // 惯性 0 时沿用旧阈值 0.10；惯性越大，换路线需要的分差越大（最固执约 0.22）。
+  return 0.06 + clamp(inertia, 0, 1) * 0.16
+}
+
+/**
+ * 把本局对手记忆折算成某张牌的额外放炮危险分（0~8）。
+ * 用途：对手明确在做某门花色时，打那门花色更危险；对手已博精时任何牌都该更谨慎。
+ */
+export function opponentMemoryDanger(
+  tile: TileType,
+  memory: OpponentMemoryState | null | undefined,
+  jokers: readonly TileType[] = [],
+  memoryWeight = 1,
+): number {
+  const weight = clamp01(memoryWeight)
+  if (!memory || weight <= 0 || jokers.includes(tile)) return 0
+  const suit = suitOfTile(tile)
+  let extra = 0
+  for (const note of memory.seats) {
+    const conf = clamp01(note.focusConfidence) * weight
+    if (conf >= 0.3 && suit && note.focusSuit === suit) extra += 2.4 * conf
+    if (note.boJing > 1) extra += Math.min(0.9, Math.log2(note.boJing) * 0.35) * weight
+    if (note.threat >= 0.5) extra += 0.6 * clamp01(note.threat) * weight
+  }
+  return Math.min(8, extra)
+}
+
+/**
+ * 对手记忆对「听口存活」的折扣：对手正在囤/做某门花色时，我们听那门花色的剩余张更少，
+ * 盘面价值应当下调一些，避免追一个对手手里攥着一堆的死听。
+ */
+export function opponentMemoryLiveDiscount(
+  waits: readonly TileType[],
+  memory: OpponentMemoryState | null | undefined,
+  jokers: readonly TileType[] = [],
+  memoryWeight = 1,
+): number {
+  const weight = clamp01(memoryWeight)
+  if (!memory || weight <= 0 || !waits.length) return 0
+  let discount = 0
+  for (const note of memory.seats) {
+    if (!note.focusSuit) continue
+    const conf = clamp01(note.focusConfidence) * weight
+    if (conf < 0.3) continue
+    const inSuit = waits.filter((tile) => !jokers.includes(tile) && suitOfTile(tile) === note.focusSuit).length
+    if (!inSuit) continue
+    discount += (inSuit / waits.length) * conf * 10
+  }
+  return Math.min(12, discount)
+}
+
+function suitOfTile(tile: TileType): SuitKey | null {
+  const head = tile[0]
+  return head === 'm' || head === 'p' || head === 's' ? head : null
 }
 
 /**
@@ -354,9 +451,10 @@ export function advanceHandAiState(
   input: HandAdvanceInput,
   random: () => number = Math.random,
 ): HandAdvanceResult {
-  const state = previous ?? createHandAiState(input.style, random)
+  const params = resolveStrategyParams(input.strategy)
+  const state = previous ?? createHandAiState(input.style, random, params)
   const wallCount = input.wallCount ?? 60
-  const memory = updateOpponentMemory(state.memory, input.opponents, input.jokers, wallCount)
+  const memory = updateOpponentMemory(state.memory, input.opponents, input.jokers, wallCount, params.memoryWeight)
   const threat = memory.threat
   const routes = evaluateHandRoutes({
     hand: input.hand,
@@ -372,6 +470,8 @@ export function advanceHandAiState(
     style: input.style,
     situation: input.situation,
     opponents: input.opponents,
+    memory: memory.state,
+    useArchetype: params.archetype,
   })
 
   let route = state.route
@@ -383,7 +483,7 @@ export function advanceHandAiState(
   } else if (routes.top !== state.route) {
     const currentScore = routes.scores[state.route]
     const margin = routes.scores[routes.top] - currentScore
-    if (margin >= routeThreshold(state.route, routes.top, routes.scores[routes.top], input.ready)) {
+    if (margin >= routeThreshold(state.route, routes.top, routes.scores[routes.top], input.ready, params.inertia)) {
       route = routes.top
       routeMargin = margin
       routeConfidence = clamp(0.5 + margin * 0.9, 0.5, 0.95)
@@ -398,7 +498,8 @@ export function advanceHandAiState(
     routeConfidence = clamp(state.routeConfidence + 0.06, 0.4, 1)
   }
 
-  const target = targetIntent(route, input.style, input, threat)
+  const archetype = state.archetype ?? archetypeFromStyle(input.style)
+  const target = targetIntent(route, input.style, input, threat, archetype, params.archetype)
   const alpha = state.turns === 0 ? 0.6 : 0.45
   const intent = clampIntent({
     speed: state.intent.speed * (1 - alpha) + target.speed * alpha,
@@ -416,6 +517,7 @@ export function advanceHandAiState(
     routeMargin: round3(routeMargin),
     intent,
     focusSuit,
+    archetype,
     memory: memory.state,
   }
   return {

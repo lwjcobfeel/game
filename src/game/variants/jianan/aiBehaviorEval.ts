@@ -13,11 +13,15 @@ import { createHandAiState, type HandIntent } from './aiHandSession'
 import { HAND_ROUTE_IDS, type HandRouteId } from './aiRoutePlan'
 import type { OpponentView } from './aiRead'
 import type { TableSituation } from './aiPlan'
+import type { AiStrategyParams } from './aiStrategyConfig'
+import type { AiArchetype } from './aiArchetype'
 
 export interface AiBehaviorBenchmarkOptions {
   seed?: number
   hands?: number
   turnsPerHand?: number
+  /** 策略参数覆盖：用于新旧策略 A/B（不传走默认参数）。 */
+  strategy?: Partial<AiStrategyParams> | null
 }
 
 export interface AiBehaviorBenchmarkReport {
@@ -34,6 +38,8 @@ export interface AiBehaviorBenchmarkReport {
   routeSwitchRate: number
   /** 同一手牌内实际出现过的不同路线数均值。 */
   avgRoutesPerHand: number
+  /** 本批样本中各行为原型出现的次数（观察角色原型分布）。 */
+  archetypeCounts: Record<AiArchetype, number>
   avgDecisionMs: number
   p95DecisionMs: number
 }
@@ -111,6 +117,9 @@ export function runAiBehaviorBenchmark(options: AiBehaviorBenchmarkOptions = {})
   const rng = mulberry32(seed)
   const routeCounts = Object.fromEntries(HAND_ROUTE_IDS.map((id) => [id, 0])) as Record<HandRouteId, number>
   const planCounts: Record<string, number> = {}
+  const archetypeCounts: Record<AiArchetype, number> = {
+    speed: 0, builder: 0, defender: 0, caller: 0, gambler: 0, balanced: 0,
+  }
   const intentSums: HandIntent = { speed: 0, value: 0, defense: 0, openness: 0, patience: 0 }
   let decisions = 0
   let confidenceSum = 0
@@ -128,7 +137,8 @@ export function runAiBehaviorBenchmark(options: AiBehaviorBenchmarkOptions = {})
     const distinctJokers = [...new Set(jokers)]
     const style = pick(STYLES, rng)
     const situation = makeSituation(rng)
-    let state = createHandAiState(style, rng)
+    let state = createHandAiState(style, rng, options.strategy)
+    archetypeCounts[state.archetype] = (archetypeCounts[state.archetype] ?? 0) + 1
     const seenRoutes = new Set<HandRouteId>()
     for (let turn = 0; turn < turnsPerHand; turn += 1) {
       const turnIndex = Math.floor((turn / turnsPerHand) * 12)
@@ -153,6 +163,7 @@ export function runAiBehaviorBenchmark(options: AiBehaviorBenchmarkOptions = {})
         style,
         situation,
         aiState: state,
+        strategy: options.strategy,
       }
       const startedAt = now()
       const decision = decideTurn(view, rng)
@@ -194,6 +205,7 @@ export function runAiBehaviorBenchmark(options: AiBehaviorBenchmarkOptions = {})
     routeTransitions,
     routeSwitchRate: Number((routeSwitches / Math.max(1, routeTransitions)).toFixed(3)),
     avgRoutesPerHand: Number((routesPerHandSum / hands).toFixed(3)),
+    archetypeCounts,
     avgDecisionMs: Number((durations.reduce((sum, value) => sum + value, 0) / Math.max(1, durations.length)).toFixed(2)),
     p95DecisionMs: Number(percentile(durations, 0.95).toFixed(2)),
   }

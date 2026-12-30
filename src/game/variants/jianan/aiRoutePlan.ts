@@ -10,6 +10,7 @@ import type { TableSituation } from './aiPlan'
 import { traitsFromTuning } from './aiPlan'
 import type { OpponentView } from './aiRead'
 import type { SuitKey } from './aiOpponentProfile'
+import { archetypeFromStyle, type AiArchetype } from './aiArchetype'
 
 export type HandRouteId = 'fast' | 'special' | 'flush' | 'value' | 'bojing' | 'defend'
 
@@ -41,6 +42,29 @@ export interface HandRouteInput {
   style?: PlayStyleTuning | null
   situation?: TableSituation | null
   opponents?: readonly OpponentView[]
+  /** 对手手牌内记忆（可选）：用于避开与对手争同一门花色、防范已博精对手。 */
+  memory?: RouteMemoryInput | null
+  /** 是否叠加角色原型偏好；默认 true，策略关闭/评测对照时可传 false。 */
+  useArchetype?: boolean
+}
+
+export interface RouteMemorySeat {
+  focusSuit: SuitKey | null
+  focusConfidence: number
+  boJing: number
+}
+
+export interface RouteMemoryInput {
+  seats: readonly RouteMemorySeat[]
+}
+
+const ARCHETYPE_ROUTE_BIAS: Record<AiArchetype, Partial<Record<HandRouteId, number>>> = {
+  speed: { fast: 0.03, value: -0.01 },
+  builder: { special: 0.02, flush: 0.01, value: 0.02, fast: -0.01 },
+  defender: { defend: 0.03, fast: -0.01 },
+  caller: { fast: 0.02, special: 0.02, flush: 0.01, defend: -0.01 },
+  gambler: { bojing: 0.05, value: 0.01, fast: -0.01 },
+  balanced: {},
 }
 
 export interface HandRouteEvaluation {
@@ -131,6 +155,14 @@ export function evaluateHandRoutes(input: HandRouteInput): HandRouteEvaluation {
     ? clamp01((dominant.share - 0.5) / 0.32)
     : 0
   const safeShare = safeTileShare(input.hand, input.opponents)
+  // 对手记忆用来修正路线：别人也在做同一门花色时不硬争（剩余张更少），
+  // 场上已有对手博精时防守路线更值钱。
+  const memorySeats = input.memory?.seats ?? []
+  const contestedFocus = dominant.suit
+    ? Math.max(0, ...memorySeats.map((seat) => (seat.focusSuit === dominant.suit ? Math.max(0, Math.min(1, seat.focusConfidence)) : 0)))
+    : 0
+  const enemyBojing = memorySeats.reduce((max, seat) => Math.max(max, Number.isFinite(seat.boJing) ? seat.boJing : 1), 1)
+  const memoryDefendBonus = Math.min(0.12, Math.log2(Math.max(1, enemyBojing)) * 0.05)
 
   const fast = 0.50
     + (traits.fast - 0.5) * 0.45
@@ -148,6 +180,7 @@ export function evaluateHandRoutes(input: HandRouteInput): HandRouteEvaluation {
     - (traits.aggressive - 0.5) * 0.15
     + lateMood * 0.42
     + (safeShare - 0.30) * 0.18
+    + memoryDefendBonus
 
   const special = -0.10
     + specialPotential * 0.78
@@ -166,6 +199,7 @@ export function evaluateHandRoutes(input: HandRouteInput): HandRouteEvaluation {
     - pressure * 0.20
     - lateMood * 0.15
     - (shanten >= 3 ? 0.10 : 0)
+    - contestedFocus * 0.18
 
   const value = -0.05
     + (traits.greedy - 0.5) * 0.95
@@ -185,13 +219,15 @@ export function evaluateHandRoutes(input: HandRouteInput): HandRouteEvaluation {
     - lateMood * 0.20
     - (input.ready ? 0.10 : 0)
 
+  const archetype = input.useArchetype === false ? 'balanced' : archetypeFromStyle(input.style)
+  const bias = ARCHETYPE_ROUTE_BIAS[archetype]
   const scores: Record<HandRouteId, number> = {
-    fast: Number(fast.toFixed(4)),
-    special: Number(special.toFixed(4)),
-    flush: Number(flush.toFixed(4)),
-    value: Number(value.toFixed(4)),
-    bojing: Number(bojing.toFixed(4)),
-    defend: Number(defend.toFixed(4)),
+    fast: Number((fast + (bias.fast ?? 0)).toFixed(4)),
+    special: Number((special + (bias.special ?? 0)).toFixed(4)),
+    flush: Number((flush + (bias.flush ?? 0)).toFixed(4)),
+    value: Number((value + (bias.value ?? 0)).toFixed(4)),
+    bojing: Number((bojing + (bias.bojing ?? 0)).toFixed(4)),
+    defend: Number((defend + (bias.defend ?? 0)).toFixed(4)),
   }
   const ranked = [...HAND_ROUTE_IDS].sort((a, b) => scores[b] - scores[a] || HAND_ROUTE_IDS.indexOf(a) - HAND_ROUTE_IDS.indexOf(b))
   const top = ranked[0] ?? 'fast'
