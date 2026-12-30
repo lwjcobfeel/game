@@ -30,9 +30,9 @@ describe('场次推进', () => {
     expect(advanceMatchState({ ...eastFour, matchType: 'hanchan' })).toMatchObject({ round: 5, dealer: 0, finished: false })
   })
 
-  it('流局且庄家听牌 → 连庄（round/dealer 不变，honba+1）', () => {
+  it('流局且庄家听牌 → 仍下庄（庄位轮转，本场清零）', () => {
     expect(advanceMatchState({ ...base, result: { draw: true, dealerTenpai: true } })).toEqual({
-      round: 1, dealer: 0, honba: 1, finished: false,
+      round: 2, dealer: 1, honba: 0, finished: false,
     })
   })
 
