@@ -7,6 +7,7 @@
 // 通过站点 nginx 的 /api/account/ 反向代理对外提供；全部 JSON，无第三方依赖。
 
 import { createServer } from 'node:http'
+import { createHash, timingSafeEqual } from 'node:crypto'
 import {
   copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync,
 } from 'node:fs'
@@ -16,6 +17,9 @@ import {
   isClientSchemaSupported, resolveClientIp, STORE_VERSION,
 } from './accountCore.mjs'
 import { createFileCipher, parseKeyMaterial } from './fileCrypto.mjs'
+import {
+  DEFAULT_AI_STRATEGY_CONFIG, cloneAiStrategyConfig, sanitizeStoredAiStrategyConfig, validateAiStrategyConfig,
+} from './aiStrategyRules.mjs'
 
 const PORT = Number(process.env.PORT) || 5280
 const HOST = process.env.HOST || '0.0.0.0'
@@ -42,6 +46,9 @@ const BACKUP_DIR = join(DATA_DIR, 'backups')
 mkdirSync(BACKUP_DIR, { recursive: true })
 const ACCOUNTS_FILE = join(DATA_DIR, 'accounts.json')
 const SESSIONS_FILE = join(DATA_DIR, 'sessions.json')
+const AI_STRATEGY_FILE = join(DATA_DIR, 'ai-strategy.json')
+const ADMIN_KEY_FILE = process.env.AI_ADMIN_KEY_FILE || '/run/secrets/ai-admin.key'
+const ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1000
 
 function isEnvelopeText(raw) {
   try {
@@ -203,6 +210,101 @@ function pruneSessions() {
 pruneSessions()
 setInterval(pruneSessions, 24 * 60 * 60 * 1000).unref()
 
+// ── AI 策略后台（公开读配置；管理密钥登录后才能改）──
+function loadAdminKey() {
+  const envKey = typeof process.env.AI_ADMIN_KEY === 'string' ? process.env.AI_ADMIN_KEY.trim() : ''
+  if (envKey) return envKey
+  try {
+    if (existsSync(ADMIN_KEY_FILE)) return readFileSync(ADMIN_KEY_FILE, 'utf8').trim()
+  } catch (error) {
+    console.error(`[account] 读取 AI 后台管理密钥失败：${error.message}`)
+  }
+  return ''
+}
+const adminKey = loadAdminKey()
+if (!adminKey) {
+  console.warn('[account] 未配置 AI 后台管理密钥（AI_ADMIN_KEY 或 AI_ADMIN_KEY_FILE），AI 策略后台暂不可写入')
+}
+
+function secretDigest(text) {
+  return createHash('sha256').update(String(text)).digest()
+}
+
+function adminKeyMatches(input) {
+  if (!adminKey || typeof input !== 'string' || !input) return false
+  return timingSafeEqual(secretDigest(input), secretDigest(adminKey))
+}
+
+// 后台登录令牌只放内存：账号服务重启后需要重新输入管理密钥，不落盘。
+const adminSessions = new Map()
+function pruneAdminSessions() {
+  const now = Date.now()
+  for (const [token, expiresAt] of adminSessions) {
+    if (expiresAt <= now) adminSessions.delete(token)
+  }
+}
+setInterval(pruneAdminSessions, 60 * 60 * 1000).unref()
+
+function createAdminSession() {
+  pruneAdminSessions()
+  const token = defaultRandomHex(32)
+  const expiresAt = Date.now() + ADMIN_SESSION_TTL_MS
+  adminSessions.set(token, expiresAt)
+  return { token, expiresAt }
+}
+
+function adminSessionOf(req) {
+  const token = bearerToken(req)
+  if (!token) return null
+  const expiresAt = adminSessions.get(token)
+  if (!expiresAt) return null
+  if (expiresAt <= Date.now()) {
+    adminSessions.delete(token)
+    return null
+  }
+  return { token, expiresAt }
+}
+
+const aiStrategyLoad = await readDecrypted(AI_STRATEGY_FILE, null)
+let aiStrategyStored = null
+if (aiStrategyLoad.value && typeof aiStrategyLoad.value === 'object' && aiStrategyLoad.value.config) {
+  const checked = validateAiStrategyConfig(aiStrategyLoad.value.config)
+  if (checked.ok) {
+    aiStrategyStored = {
+      config: checked.config,
+      updatedAt: typeof aiStrategyLoad.value.updatedAt === 'string' ? aiStrategyLoad.value.updatedAt : null,
+    }
+  } else {
+    console.warn(`[account] ai-strategy.json 配置不合法，已回退默认：${checked.error}`)
+  }
+}
+
+let aiStrategyWriteChain = Promise.resolve()
+function queueAiStrategyPersist(snapshot) {
+  aiStrategyWriteChain = aiStrategyWriteChain.then(async () => {
+    await writeJsonAtomic(AI_STRATEGY_FILE, snapshot)
+  }).catch((error) => {
+    console.error(`[account] AI 策略配置写盘失败：${error.message}`)
+  })
+  return aiStrategyWriteChain
+}
+
+function currentAiStrategyResponse() {
+  const builtIn = !aiStrategyStored
+  const config = builtIn ? cloneAiStrategyConfig(DEFAULT_AI_STRATEGY_CONFIG) : aiStrategyStored.config
+  return {
+    ok: true,
+    config: cloneAiStrategyConfig(config),
+    updatedAt: aiStrategyStored?.updatedAt ?? null,
+    builtIn,
+  }
+}
+
+const ADMIN_UNAUTHORIZED = {
+  status: 401,
+  body: { ok: false, code: 'unauthorized', error: '后台登录已失效，请重新输入管理密钥' },
+}
+
 // 启动时把旧的明文账号/会话/备份文件重新写成密文（已有密文的不动）
 const legacyPlaintext = accountsLoad.plaintext || sessionsLoad.plaintext
 if (accountsLoad.plaintext && existsSync(ACCOUNTS_FILE)) {
@@ -223,6 +325,9 @@ const limiters = {
   importAccount: createRateLimiter({ windowMs: 60 * 60_000, max: 20 }),
   read: createRateLimiter({ windowMs: 60_000, max: 240 }),
   write: createRateLimiter({ windowMs: 60_000, max: 120 }),
+  strategyRead: createRateLimiter({ windowMs: 60_000, max: 120 }),
+  adminLogin: createRateLimiter({ windowMs: 15 * 60_000, max: 10 }),
+  adminWrite: createRateLimiter({ windowMs: 60_000, max: 30 }),
 }
 
 function clientIp(req) {
@@ -317,6 +422,62 @@ const routes = {
   'GET /api/account/leaderboard': async (req, res) => {
     if (limited(req, res, `read:${clientIp(req)}`, limiters.read)) return RESPONDED
     return service.getLeaderboard()
+  },
+
+  // AI 策略配置（公开读，客户端启动/定时刷新用；不含任何隐私）
+  'GET /api/account/ai-strategy': async (req, res) => {
+    if (limited(req, res, `strategy-read:${clientIp(req)}`, limiters.strategyRead)) return RESPONDED
+    return { status: 200, body: currentAiStrategyResponse() }
+  },
+
+  // 后台登录：用部署时生成的管理密钥换 12 小时有效的后台令牌
+  'POST /api/account/ai-strategy/admin/login': async (req, res) => {
+    const ip = clientIp(req)
+    if (limited(req, res, `admin-login:${ip}`, limiters.adminLogin)) return RESPONDED
+    if (!adminKey) {
+      return {
+        status: 503,
+        body: { ok: false, code: 'admin_disabled', error: '后台管理密钥未配置，请先在 NAS 上启动/重启账号服务生成密钥' },
+      }
+    }
+    const body = await parseJsonBody(req)
+    if (!adminKeyMatches(body.key)) {
+      return { status: 401, body: { ok: false, code: 'wrong_key', error: '管理密钥不正确' } }
+    }
+    limiters.adminLogin.reset(`admin-login:${ip}`)
+    const session = createAdminSession()
+    return { status: 200, body: { ok: true, ...session } }
+  },
+
+  'POST /api/account/ai-strategy/admin/logout': async (req) => {
+    const session = adminSessionOf(req)
+    if (session) adminSessions.delete(session.token)
+    return { status: 200, body: { ok: true } }
+  },
+
+  'GET /api/account/ai-strategy/admin/session': async (req, res) => {
+    if (limited(req, res, `strategy-read:${clientIp(req)}`, limiters.strategyRead)) return RESPONDED
+    const session = adminSessionOf(req)
+    if (!session) return ADMIN_UNAUTHORIZED
+    return { status: 200, body: { ok: true, expiresAt: session.expiresAt } }
+  },
+
+  // 保存 AI 策略配置（需要后台登录令牌）；严格校验后加密落盘，客户端最多 30 秒内拉到
+  'POST /api/account/ai-strategy': async (req, res) => {
+    const session = adminSessionOf(req)
+    if (!session) return ADMIN_UNAUTHORIZED
+    if (limited(req, res, `admin-write:${clientIp(req)}`, limiters.adminWrite)) return RESPONDED
+    const body = await parseJsonBody(req)
+    const checked = validateAiStrategyConfig(body.config)
+    if (!checked.ok) return { status: 400, body: { ok: false, code: 'invalid', error: checked.error } }
+    const snapshot = {
+      version: 1,
+      config: checked.config,
+      updatedAt: new Date().toISOString(),
+    }
+    aiStrategyStored = { config: snapshot.config, updatedAt: snapshot.updatedAt }
+    await queueAiStrategyPersist(snapshot)
+    return { status: 200, body: currentAiStrategyResponse() }
   },
 
   'POST /api/account/register': async (req, res) => {
@@ -431,6 +592,7 @@ const server = createServer(async (req, res) => {
     // 账号/会话写入都在串行队列里：响应前等落盘，避免「客户端显示已保存、断电后丢失」
     await accountsWriteChain
     await sessionsWriteChain
+    await aiStrategyWriteChain
     send(res, result.status, result.body)
   } catch (error) {
     if (res.writableEnded) return

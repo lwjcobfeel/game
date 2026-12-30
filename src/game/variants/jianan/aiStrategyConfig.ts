@@ -5,7 +5,7 @@
 // 2. 线上灰度：改 AI_STRATEGY_ROLLOUT 就能按赛区/档位/角色稳定抽样开关，不用改策略代码；
 // 3. 一键回退：strategyV2=false 退回 797593e 之前的逐回合 plan 逻辑（不建会话、不传 aiState）。
 // 这里只有配置与解析纯函数，不依赖牌局状态。
-import { characterByName, type RegionId } from '../../core/local/tableCharacters'
+import { REGION_IDS, characterByName, type RegionId } from '../../core/local/tableCharacters'
 import { rivalProfileByName, type RivalTier } from '../../core/local/rivalProfiles'
 
 /** 气泡节奏：full 保留全部台词（含碎碎念）；key 只在关键节点说；off 完全不出声。 */
@@ -113,8 +113,10 @@ export function isStrategyEnabledFor(rule: AiStrategyGrayRule, target: StrategyE
 }
 
 /** 合并默认参数与实验覆盖，数值夹在 0~1。 */
-export function resolveStrategyParams(override?: Partial<AiStrategyParams> | null): AiStrategyParams {
-  const base = DEFAULT_AI_STRATEGY_PARAMS
+export function resolveStrategyParams(
+  override?: Partial<AiStrategyParams> | null,
+  base: AiStrategyParams = DEFAULT_AI_STRATEGY_PARAMS,
+): AiStrategyParams {
   const bubbleMode = override?.bubbleMode === 'full' || override?.bubbleMode === 'key' || override?.bubbleMode === 'off'
     ? override.bubbleMode
     : base.bubbleMode
@@ -138,15 +140,100 @@ export function settingsOfExperiment(
   }
 }
 
-/** 线上默认实验：按角色名查赛区/档位，套用 AI_STRATEGY_ROLLOUT，并启用生产参数（关键气泡）。 */
+/** 线上策略运行时配置（服务端 /api/account/ai-strategy 下发）；缺省时回退代码内默认。 */
+export interface AiStrategyRuntimeConfig {
+  strategyV2: boolean
+  params: AiStrategyParams
+  rollout: AiStrategyGrayRule
+}
+
+export const BUILT_IN_AI_STRATEGY_CONFIG: AiStrategyRuntimeConfig = {
+  strategyV2: true,
+  params: { ...PRODUCTION_AI_STRATEGY_PARAMS },
+  rollout: {},
+}
+
+let remoteAiStrategyConfig: AiStrategyRuntimeConfig | null = null
+
+/** 应用服务端下发的线上配置；传 null 清除远程覆盖，回到代码内默认。 */
+export function setRemoteAiStrategyConfig(config: AiStrategyRuntimeConfig | null): void {
+  remoteAiStrategyConfig = config
+}
+
+export function getRemoteAiStrategyConfig(): AiStrategyRuntimeConfig | null {
+  return remoteAiStrategyConfig
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function tierValue(value: unknown): RivalTier | undefined {
+  return value === 1 || value === 2 || value === 3 || value === 4 ? value : undefined
+}
+
+/**
+ * 宽容归一化远程配置：字段缺失/越界时用生产默认或夹取，不因单个坏字段丢弃整份配置。
+ * 完全不是对象时返回 null（调用方保留现有配置）。
+ */
+export function normalizeAiStrategyRuntimeConfig(raw: unknown): AiStrategyRuntimeConfig | null {
+  if (!isRecord(raw)) return null
+  const paramsRaw = isRecord(raw.params) ? raw.params : {}
+  const params = resolveStrategyParams({
+    inertia: typeof paramsRaw.inertia === 'number' ? paramsRaw.inertia : undefined,
+    exploration: typeof paramsRaw.exploration === 'number' ? paramsRaw.exploration : undefined,
+    memoryWeight: typeof paramsRaw.memoryWeight === 'number' ? paramsRaw.memoryWeight : undefined,
+    bubbleMode: paramsRaw.bubbleMode === 'full' || paramsRaw.bubbleMode === 'key' || paramsRaw.bubbleMode === 'off'
+      ? paramsRaw.bubbleMode
+      : undefined,
+    archetype: typeof paramsRaw.archetype === 'boolean' ? paramsRaw.archetype : undefined,
+  }, PRODUCTION_AI_STRATEGY_PARAMS)
+
+  const rolloutRaw = isRecord(raw.rollout) ? raw.rollout : {}
+  const rollout: AiStrategyGrayRule = {}
+  if (Array.isArray(rolloutRaw.regions)) {
+    const regions = Array.from(new Set(
+      rolloutRaw.regions.filter((region): region is RegionId =>
+        typeof region === 'string' && (REGION_IDS as readonly string[]).includes(region)),
+    ))
+    if (regions.length) rollout.regions = regions
+  }
+  const minTier = tierValue(rolloutRaw.minTier)
+  const maxTier = tierValue(rolloutRaw.maxTier)
+  if (minTier !== undefined && maxTier !== undefined && minTier > maxTier) {
+    // 坏区间视为不限制档位，避免整份配置意外把全部角色关掉。
+  } else {
+    if (minTier !== undefined) rollout.minTier = minTier
+    if (maxTier !== undefined) rollout.maxTier = maxTier
+  }
+  if (typeof rolloutRaw.percent === 'number' && Number.isFinite(rolloutRaw.percent)) {
+    const percent = Math.max(0, Math.min(100, Math.round(rolloutRaw.percent)))
+    if (percent < 100) rollout.percent = percent
+  }
+
+  return {
+    strategyV2: typeof raw.strategyV2 === 'boolean' ? raw.strategyV2 : true,
+    params,
+    rollout,
+  }
+}
+
+/** 线上默认实验：优先用后台下发配置；没有远程配置时按角色名套用代码内 AI_STRATEGY_ROLLOUT 与生产参数。 */
 export function productionAiExperiment(source: StrategyExperimentSource): JiananAiExperiment {
   const character = characterByName(source.name ?? undefined)
   const profile = rivalProfileByName(source.name)
-  const enabled = isStrategyEnabledFor(AI_STRATEGY_ROLLOUT, {
+  const target = {
     name: source.name,
     region: source.region ?? character?.region,
     tier: source.tier ?? profile?.tier ?? character?.tier,
-  })
+  }
+  const runtime = remoteAiStrategyConfig
+  if (runtime) {
+    if (!runtime.strategyV2) return { strategyV2: false }
+    if (!isStrategyEnabledFor(runtime.rollout, target)) return { strategyV2: false }
+    return { strategyV2: true, strategy: { ...runtime.params } }
+  }
+  const enabled = isStrategyEnabledFor(AI_STRATEGY_ROLLOUT, target)
   if (!enabled) return { strategyV2: false }
   return {
     strategyV2: true,

@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>AI 策略后台 · 吉安麻将</title>
+  <link rel="stylesheet" href="./admin.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">吉安麻将 · 推精</p>
+        <h1>AI 策略后台</h1>
+      </div>
+      <button id="logout-btn" class="btn ghost" type="button" hidden>退出登录</button>
+    </header>
+
+    <section id="login-view" class="card login-card">
+      <h2>管理员登录</h2>
+      <p class="muted">这里可以手动调整 AI 的拟人化策略参数与生效范围。保存后，线上客户端会在约 30 秒内自动拉到新配置（刷新页面立即生效）。</p>
+      <form id="login-form">
+        <label class="field-label" for="admin-key">管理密钥</label>
+        <input id="admin-key" class="text-input" type="password" autocomplete="current-password" placeholder="粘贴 NAS 上 ai-admin.key 文件的内容" required>
+        <p id="login-error" class="error" role="alert" hidden></p>
+        <button type="submit" class="btn primary" id="login-btn">进入后台</button>
+      </form>
+      <p class="hint">密钥只在服务端校验，页面不会保存它；登录状态仅保存在当前浏览器标签页。</p>
+    </section>
+
+    <section id="panel-view" hidden>
+      <div class="status-row">
+        <div class="status-pill" id="status-pill">读取中…</div>
+        <div class="dirty-pill" id="dirty-pill" hidden>有未保存的修改</div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>策略总开关</h2>
+            <p class="muted">关闭后，所有 AI 退回旧版逐回合逻辑（每手牌会话、连续意图、路线、软选择、原型全部停用）。线上效果不对时可一键回退。</p>
+          </div>
+          <label class="switch" aria-label="启用新策略">
+            <input id="strategy-v2" type="checkbox">
+            <span></span>
+          </label>
+        </div>
+      </div>
+
+      <div class="card" id="params-card">
+        <h2>策略参数</h2>
+        <p class="muted">拖动滑杆微调，修改不会立刻生效，需点击底部「保存并生效」。</p>
+
+        <div class="param-row">
+          <div class="param-head">
+            <label for="inertia">路线惯性</label>
+            <output id="inertia-value" for="inertia">0.55</output>
+          </div>
+          <input id="inertia" type="range" min="0" max="1" step="0.05">
+          <p class="param-hint">越大越认准一条路线，不轻易改主意；越小越灵活，但容易来回换路线。</p>
+        </div>
+
+        <div class="param-row">
+          <div class="param-head">
+            <label for="exploration">探索温度（像人程度）</label>
+            <output id="exploration-value" for="exploration">0.30</output>
+          </div>
+          <input id="exploration" type="range" min="0" max="1" step="0.05">
+          <p class="param-hint">越大越会在分数接近的牌里尝试别的选择，更像人、但可能略降牌效；0 = 永远选最优。</p>
+        </div>
+
+        <div class="param-row">
+          <div class="param-head">
+            <label for="memory-weight">对手记忆权重</label>
+            <output id="memory-weight-value" for="memory-weight">0.65</output>
+          </div>
+          <input id="memory-weight" type="range" min="0" max="1" step="0.05">
+          <p class="param-hint">0 = 只看当前牌河与副露；1 = 完全相信本局积累的对手观察。越高越会因对手做牌、博精而收手。</p>
+        </div>
+
+        <div class="param-row">
+          <div class="param-head">
+            <span class="label-text">AI 气泡</span>
+            <span class="value-text" id="bubble-value">仅关键节点</span>
+          </div>
+          <div class="segment" role="group" aria-label="AI 气泡模式">
+            <button type="button" class="segment-btn" data-bubble="full" aria-pressed="false">全部台词</button>
+            <button type="button" class="segment-btn" data-bubble="key" aria-pressed="true">仅关键节点</button>
+            <button type="button" class="segment-btn" data-bubble="off" aria-pressed="false">关闭</button>
+          </div>
+          <p class="param-hint">「全部台词」保留日常碎碎念；「仅关键节点」只在听牌、高危、改路线等时候说话；「关闭」完全不出声。</p>
+        </div>
+
+        <div class="param-row param-inline">
+          <div>
+            <span class="label-text">角色行为原型</span>
+            <p class="param-hint">开启后，每个角色会按自身牌风归到快攻、做牌、防守、副露、博精或均衡原型，开局倾向与路线偏好不同。</p>
+          </div>
+          <label class="switch" aria-label="启用角色行为原型">
+            <input id="archetype" type="checkbox">
+            <span></span>
+          </label>
+        </div>
+      </div>
+
+      <div class="card" id="rollout-card">
+        <h2>生效范围（灰度）</h2>
+        <p class="muted">只有同时满足下列条件的角色会启用上面的新策略；未命中的角色仍走旧版逻辑。</p>
+
+        <div class="field-block">
+          <span class="label-text">赛区</span>
+          <div class="check-grid" id="region-checkboxes">
+            <label class="check-chip"><input type="checkbox" value="jian" data-region><span>吉安赛区</span></label>
+            <label class="check-chip"><input type="checkbox" value="jiangxi" data-region><span>江西赛区</span></label>
+            <label class="check-chip"><input type="checkbox" value="china" data-region><span>全国赛区</span></label>
+            <label class="check-chip"><input type="checkbox" value="world" data-region><span>世界赛区</span></label>
+          </div>
+          <p class="param-hint">不勾选 = 全部赛区。</p>
+        </div>
+
+        <div class="field-row">
+          <div class="field-block">
+            <label class="label-text" for="min-tier">最低档位</label>
+            <select id="min-tier" class="select-input">
+              <option value="">不限</option>
+              <option value="1">1 档（最温和）</option>
+              <option value="2">2 档</option>
+              <option value="3">3 档</option>
+              <option value="4">4 档（最难缠）</option>
+            </select>
+          </div>
+          <div class="field-block">
+            <label class="label-text" for="max-tier">最高档位</label>
+            <select id="max-tier" class="select-input">
+              <option value="">不限</option>
+              <option value="1">1 档（最温和）</option>
+              <option value="2">2 档</option>
+              <option value="3">3 档</option>
+              <option value="4">4 档（最难缠）</option>
+            </select>
+          </div>
+        </div>
+        <p class="param-hint">只对所选档位区间内的角色生效；两端都选「不限」表示全部档位。</p>
+
+        <div class="param-row">
+          <div class="param-head">
+            <label for="percent">生效角色比例</label>
+            <output id="percent-value" for="percent">100%</output>
+          </div>
+          <input id="percent" type="range" min="0" max="100" step="1">
+          <p class="param-hint">按角色名做稳定抽样：同一个角色结果固定，不会打一半突然切换；100% = 全部角色，0% = 全部走旧逻辑。</p>
+        </div>
+
+        <div class="summary" id="rollout-summary"></div>
+      </div>
+
+      <div class="actions">
+        <button id="save-btn" class="btn primary" type="button">保存并生效</button>
+        <button id="reload-btn" class="btn" type="button">重新读取</button>
+        <button id="defaults-btn" class="btn" type="button">恢复默认（不自动保存）</button>
+        <span id="save-message" class="save-message" role="status"></span>
+      </div>
+
+      <details class="card json-card">
+        <summary>查看当前已保存配置（JSON）</summary>
+        <pre id="saved-json"></pre>
+      </details>
+    </section>
+  </main>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <script src="./admin.js"></script>
+</body>
+</html>
