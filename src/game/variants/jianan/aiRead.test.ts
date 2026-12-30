@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import type { TileType } from '../../core/contracts/types'
+import type { Meld, TileType } from '../../core/contracts/types'
+
 import {
   boJingMultiplierFromRiver,
   dangerRateAgainst,
   dangerWeight,
   discardDanger,
   estimatedCappedWinYuan,
+  estimatedRonPaymentYuan,
+
   handValueBonus,
   jokerFloatBonus,
   maxOpponentThreat,
@@ -19,6 +22,10 @@ import {
 } from './aiRead'
 
 const JOKERS: TileType[] = ['s8', 's9']
+
+function peng(tile: TileType): Meld {
+  return { type: 'peng', tile, tiles: [tile, tile, tile] }
+}
 
 function opponent(overrides: Partial<OpponentView> = {}): OpponentView {
   return { discards: [], melds: [], ...overrides }
@@ -92,6 +99,23 @@ describe('aiRead 读牌与危险度', () => {
     expect(dangerRateAgainst('m5', lotsOfM, ctx)).toBeLessThan(dangerRateAgainst('m5', lotsOfP, ctx))
   })
 
+  it('在线行为档案：牌河读出的染手会抬高该门危险，且听牌信号会加重放炮代价', () => {
+    const ctx: ReadContext = { visibleTiles: [], publicTiles: [], wallCount: 30 }
+    // 没副露，但牌河一直打万/条、筒子一张没打 → 筒子按染手加重，条子按不要的花色减轻
+    const riverFlush = opponent({ discards: ['m1', 'm2', 'm3', 's1', 's2', 's3'], melds: [] })
+    const plain = opponent({ discards: ['m1', 'm2', 's1', 's2', 'p1', 'p2'], melds: [] })
+    expect(dangerRateAgainst('p7', riverFlush, ctx)).toBeGreaterThan(dangerRateAgainst('p7', plain, ctx))
+    expect(dangerRateAgainst('s7', riverFlush, ctx)).toBeLessThan(dangerRateAgainst('p7', riverFlush, ctx))
+
+    // 同样 10 张牌河、同样博精×4：最后一张是字牌（整理完手牌）的那家威胁略高
+    const fourMelds = [peng('p1'), peng('p2')]
+    const riverA = opponent({ melds: fourMelds, discards: ['m1', 'm2', 'm3', 'p1', 'p2', 'p3', 's1', 's2', 's8', 'p4'] })
+    const riverB = opponent({ melds: fourMelds, discards: ['m1', 'm2', 'm3', 'p1', 'p2', 'p3', 's1', 's2', 's8', 'east'] })
+    const dangerA = discardDanger('m5', { opponents: [riverA], visibleTiles: [], wallCount: 30, jokers: JOKERS })
+    const dangerB = discardDanger('m5', { opponents: [riverB], visibleTiles: [], wallCount: 30, jokers: JOKERS })
+    expect(dangerB).toBeGreaterThan(dangerA)
+  })
+
   it('最大对手威胁取三家最大值，无对手时为 0', () => {
     const quiet = opponent({ discards: ['m1'], melds: [] })
     const twoMelds = opponent({
@@ -104,11 +128,76 @@ describe('aiRead 读牌与危险度', () => {
     expect(maxOpponentThreat([quiet, twoMelds, quiet], 30)).toBe(opponentThreat(twoMelds, 30))
   })
 
-  it('听牌轻防守、未听且残局更保守', () => {
+  it('听牌仍保留实质防守、未听且残局更保守', () => {
+
     expect(dangerWeight(true, 0, 40)).toBeLessThan(dangerWeight(false, 1, 40))
+    expect(dangerWeight(true, 0, 40)).toBeGreaterThan(0.7)
+
     expect(dangerWeight(false, 2, 40)).toBeGreaterThan(dangerWeight(false, 1, 40))
     expect(dangerWeight(false, 1, 16)).toBeGreaterThan(dangerWeight(false, 1, 40))
     expect(dangerWeight(false, 1, 90)).toBeLessThan(dangerWeight(false, 1, 40))
+  })
+
+
+
+  it('推精点炮资格：未博精对手不能点炮，不计放炮危险', () => {
+
+    const twoMelds: Meld[] = [
+
+      { type: 'peng', tile: 'p1', tiles: ['p1', 'p1', 'p1'] },
+
+      { type: 'peng', tile: 'p2', tiles: ['p2', 'p2', 'p2'] },
+
+    ]
+
+    const quiet = opponent({ discards: ['m1', 'm2', 'm3'], melds: twoMelds })
+
+    const ctx: ReadContext = { opponents: [quiet], visibleTiles: [], wallCount: 24, jokers: JOKERS }
+
+    expect(discardDanger('m5', ctx)).toBe(0)
+
+    // 没传精牌时退回旧口径，防守不至于完全失效
+
+    expect(discardDanger('m5', { opponents: [quiet], visibleTiles: [], wallCount: 24 })).toBeGreaterThan(0)
+
+  })
+
+
+
+  it('推精点炮赔付随博精倍数上升并在 300 元封顶，高博精危险足以抗衡听牌分', () => {
+
+    const melds: Meld[] = [
+
+      { type: 'peng', tile: 'p1', tiles: ['p1', 'p1', 'p1'] },
+
+      { type: 'peng', tile: 'p2', tiles: ['p2', 'p2', 'p2'] },
+
+    ]
+
+    const base: { melds: Meld[]; discards: TileType[] } = { melds, discards: ['m1', 'm2', 'm3'] }
+
+    const danger = (extraDiscards: TileType[]) => discardDanger('m5', {
+
+      opponents: [opponent({ ...base, discards: [...base.discards, ...extraDiscards] })],
+
+      visibleTiles: [], wallCount: 24, jokers: JOKERS,
+
+    })
+
+    expect(estimatedRonPaymentYuan(4)).toBe(48)
+
+    expect(estimatedRonPaymentYuan(64)).toBe(300)
+
+    expect(danger(['s9'])).toBeGreaterThan(0)
+
+    expect(danger(['s8', 's9'])).toBeGreaterThan(danger(['s9']))
+
+    expect(danger(['s8', 's8', 's8', 's8'])).toBeGreaterThan(danger(['s8', 's9']))
+
+    // 高博精对手的放炮罚分（乘残局权重后）要能与听牌 +80 同量纲
+
+    expect(danger(['s8', 's8', 's8', 's8']) * dangerWeight(false, 1, 24)).toBeGreaterThan(40)
+
   })
 })
 

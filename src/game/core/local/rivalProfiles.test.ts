@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { RIVAL_SEED_NAMES } from './localGameConfig'
+import { JIANGXI_CHARACTERS, WORLD_CHARACTERS } from './tableCharacters'
 import {
   RIVAL_PROFILES,
   buildRivalWall,
@@ -35,6 +36,23 @@ describe('rivalProfiles 对手牌风', () => {
     expect(last!.dangerScale).toBeLessThan(first!.dangerScale)
     expect(last!.floatScale).toBeGreaterThan(first!.floatScale)
     expect(last!.valueScale).toBeGreaterThan(first!.valueScale)
+  })
+
+  it('失误率按档位递减；高赛区更少失误、更谨慎而不是更莽', () => {
+    const chances = RIVAL_PROFILES.map((profile) => profile.tuning.mistakeChance ?? 0)
+    // 12 位吉安对手: 1 档 > 2 档 > 3 档 > 4 档
+    expect(chances[0]).toBeGreaterThan(chances[3])
+    expect(chances[3]).toBeGreaterThan(chances[6])
+    expect(chances[6]).toBeGreaterThan(chances[9])
+    expect(chances[9]).toBeGreaterThanOrEqual(0)
+
+    const jx = JIANGXI_CHARACTERS.find((character) => character.tier === 2 && !RIVAL_SEED_NAMES.includes(character.name))!
+    const world = WORLD_CHARACTERS.find((character) => character.tier === 2)!
+    const jxTuning = rivalTuningByName(jx.name)!
+    const worldTuning = rivalTuningByName(world.name)!
+    // 同档位下世界赛区失误率更低、防守权重更高（不再除以赛区系数变莽）
+    expect(worldTuning.mistakeChance ?? 0).toBeLessThan(jxTuning.mistakeChance ?? 0)
+    expect(worldTuning.dangerScale).toBeGreaterThan(jxTuning.dangerScale)
   })
 
   it('对手头像墙：标出在座 / 已击败 / 未上场，并排除本家同名角色', () => {

@@ -42,7 +42,7 @@ const TIER_TEMPLATES: Record<RivalTier, PlayStyleTuning> = {
   4: { floatScale: 1.17, dangerScale: 1, efficiencyScale: 0.96, valueScale: 1.24, claimBias: -1 },
 }
 
-/** 赛区整体难度系数：省 / 国 / 世界逐级提高（不靠看牌作弊，只调 AI 打分权重）。 */
+/** 赛区整体难度系数：省 / 国 / 世界逐级提高（不靠看牌作弊，靠更少失误与更稳的攻防）。 */
 export const REGION_DIFFICULTY_SCALE: Record<RegionId, number> = {
   jian: 1,
   jiangxi: 1.05,
@@ -50,24 +50,55 @@ export const REGION_DIFFICULTY_SCALE: Record<RegionId, number> = {
   world: 1.16,
 }
 
+/**
+ * 各档位的基础失误率：1 档最容易看漏，4 档几乎不失误。
+ * 低赛区、低档位才会偶尔在差不多的候选里选次优；到了高赛区只保留很小的失误概率。
+ */
+const TIER_MISTAKE_CHANCE: Record<RivalTier, number> = {
+  1: 0.06,
+  2: 0.04,
+  3: 0.025,
+  4: 0.012,
+}
+
+/** 赛区对失误率的折算：越往高级赛区，对手越少犯看漏的错。 */
+const REGION_MISTAKE_FACTOR: Record<RegionId, number> = {
+  jian: 1,
+  jiangxi: 0.7,
+  china: 0.45,
+  world: 0.25,
+}
+
 function scaleTuning(tuning: PlayStyleTuning, scale: number): PlayStyleTuning {
   if (scale === 1) return { ...tuning }
   return {
     floatScale: Number((tuning.floatScale * scale).toFixed(3)),
-    dangerScale: Number((tuning.dangerScale / scale).toFixed(3)),
+    // 高难度更谨慎（多防一手），不再反向压低 dangerScale 变成「越难越莽」。
+    dangerScale: Number((tuning.dangerScale * scale).toFixed(3)),
     efficiencyScale: Number((tuning.efficiencyScale * scale).toFixed(3)),
     valueScale: Number((tuning.valueScale * scale).toFixed(3)),
-    claimBias: Number((tuning.claimBias * scale).toFixed(3)),
+    // claimBias 属于牌风性格，不随赛区放大，避免高赛区反而变成「更爱乱开副露」。
+    claimBias: tuning.claimBias,
   }
 }
 
 function computedProfile(character: TableCharacter): RivalProfile {
   const preset = profiles[character.name]
-  if (preset) return { name: character.name, ...preset, tuning: { ...preset.tuning } }
+  if (preset) {
+    return {
+      name: character.name,
+      ...preset,
+      tuning: { ...preset.tuning, mistakeChance: TIER_MISTAKE_CHANCE[preset.tier] },
+    }
+  }
+  const scaled = scaleTuning(TIER_TEMPLATES[character.tier], REGION_DIFFICULTY_SCALE[character.region])
   return {
     name: character.name,
     tier: character.tier,
-    tuning: scaleTuning(TIER_TEMPLATES[character.tier], REGION_DIFFICULTY_SCALE[character.region]),
+    tuning: {
+      ...scaled,
+      mistakeChance: Number((TIER_MISTAKE_CHANCE[character.tier] * REGION_MISTAKE_FACTOR[character.region]).toFixed(3)),
+    },
   }
 }
 
@@ -75,7 +106,7 @@ function computedProfile(character: TableCharacter): RivalProfile {
 export const RIVAL_PROFILES: readonly RivalProfile[] = RIVAL_SEED_NAMES.map((name) => {
   const character = characterByName(name)
   if (character) return computedProfile(character)
-  return { name, tier: 1, tuning: { floatScale: 1, dangerScale: 1, efficiencyScale: 1, valueScale: 1, claimBias: 0 } }
+  return { name, tier: 1, tuning: { floatScale: 1, dangerScale: 1, efficiencyScale: 1, valueScale: 1, claimBias: 0, mistakeChance: TIER_MISTAKE_CHANCE[1] } }
 })
 
 const profileByAnyName = new Map<string, RivalProfile>(RIVAL_PROFILES.map((profile) => [profile.name, profile]))

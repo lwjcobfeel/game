@@ -14,6 +14,7 @@ import {
 import { JIANAN_RULESET } from './jiananRules'
 import type { OpponentView } from './aiRead'
 import type { TableSituation } from './aiPlan'
+import type { HandAiState } from './aiHandSession'
 import type { PlayStyleTuning } from '../../shared/ai/playStyle'
 
 export interface JiananAiTurnTaskView {
@@ -48,6 +49,8 @@ export interface JiananAiTurnTaskView {
   baseDelay?: number
   /** 小型价值网络权重（>0 启用）。 */
   valueNet?: number | null
+  /** 每手牌 AI 会话状态（纯 JSON 数据，可克隆）。 */
+  aiState?: HandAiState | null
 }
 
 export interface JiananAiClaimTaskView {
@@ -78,6 +81,8 @@ export interface JiananAiClaimTaskView {
   emitThought?: boolean
   /** 基础停顿（毫秒），用于把思考难度换算成停顿时长。 */
   baseDelay?: number
+  /** 每手牌 AI 会话状态（纯 JSON 数据，可克隆）。 */
+  aiState?: HandAiState | null
 }
 
 export type JiananAiWorkerRequest =

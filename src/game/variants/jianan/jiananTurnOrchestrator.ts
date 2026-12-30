@@ -467,6 +467,7 @@ export function createJiananTurnOrchestrator(options: JiananTurnOrchestratorOpti
         jokerSubstitutes: state.wildcardTiles.value,
         selfDiscards: [...player.discards],
         opponents: opponentsFor(claimant.playerIndex),
+        roundId: state.round.value,
         ruleset,
       }
     const action = await options.controllers[claimant.playerIndex].requestClaim(ctx)
@@ -646,6 +647,7 @@ export function createJiananTurnOrchestrator(options: JiananTurnOrchestratorOpti
       // 自己的牌河（含本局打出的精，用于结算博精倍数；被吃碰杠拿走的牌已不在里面）。
       selfDiscards: [...player.discards],
       opponents: opponentsFor(playerIndex),
+      roundId: state.round.value,
       ruleset,
     }),
     requestTurn: (controller, context) => controller.requestTurn(context as JiananTurnContext),

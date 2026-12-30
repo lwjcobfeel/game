@@ -16,4 +16,9 @@ export interface PlayStyleTuning {
   valueScale: number
   /** 开副露门槛偏移（正数=更不愿吃碰，负数=更愿吃碰）。 */
   claimBias: number
+  /**
+   * 难度失误率（0~1）：弃牌时在「状态相同、分差很小」的候选中改选次优的概率。
+   * 低档位/低赛区像人会看漏一手；高档位/高赛区接近不失误（不是靠减防守来装弱/装强）。
+   */
+  mistakeChance?: number
 }

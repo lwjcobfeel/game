@@ -13,6 +13,7 @@ import { projectKongBloom } from './kongProjection'
 import { createPendingAction } from '../../shared/runtime/pendingAction'
 import type { OpponentView } from './aiRead'
 import type { TableSituation } from './aiPlan'
+import { createHandAiState, type HandAiState } from './aiHandSession'
 import type { PlayStyleTuning } from '../../shared/ai/playStyle'
 import {
   composeThought,
@@ -51,6 +52,8 @@ export interface JiananTurnContext {
   jokerSelfDrawCap?: boolean
   /** 其余三家公开信息（牌河 + 副露），AI 防守读牌用。 */
   opponents?: OpponentView[]
+  /** 当前第几局（用于手牌会话状态换局重置）。 */
+  roundId?: number
   ruleset?: RuleSet
 }
 
@@ -94,6 +97,8 @@ export interface JiananClaimContext {
   jokerSubstitutes?: TileType[]
   selfDiscards?: TileType[]
   opponents?: OpponentView[]
+  /** 当前第几局（用于手牌会话状态换局重置）。 */
+  roundId?: number
   ruleset?: RuleSet
 }
 
@@ -114,6 +119,8 @@ export interface JiananChiContext {
   jokerSubstitutes?: TileType[]
   selfDiscards?: TileType[]
   opponents?: OpponentView[]
+  /** 当前第几局（用于手牌会话状态换局重置）。 */
+  roundId?: number
 }
 
 export interface JiananRobKongContext {
@@ -394,6 +401,10 @@ function valueNetWeightOf(valueNet: JiananAiExperiment['valueNet']): number | nu
 }
 
 export class JiananAiController implements JiananController {
+  /** 每手牌一个会话：连续意图 / 路线惯性 / 对手记忆，跨回合保留、换局清空。 */
+  private handState: HandAiState | null = null
+  private handRoundId: number | undefined
+
   constructor(
     private delays: ThinkDelays = JIANAN_AI_DELAYS,
     private scheduler: (fn: () => void, ms: number) => void = (fn, ms) => setTimeout(fn, ms),
@@ -410,6 +421,7 @@ export class JiananAiController implements JiananController {
   async requestTurn(ctx: JiananTurnContext): Promise<JiananTurnAction> {
     const baseDelay = ctx.kongBloom ? this.delays.afterKong : this.delays.turn
     const settings = settingsOf(this.experiment)
+    const aiState = this.sessionFor(ctx.roundId)
     // 决策放到 Web Worker：evaluateHandProgress 的 34 面枚举 × 多个候选在主线程会卡 50–125ms。
     // 传 rulesetId（可克隆），Worker 内还原规则集；Worker 不可用时自动回主线程同步计算。
     // 先算完再等：停顿长短由这一步的真实难度决定（废牌快、关键张慢；见 aiThought.ts）。
@@ -435,7 +447,9 @@ export class JiananAiController implements JiananController {
       emitThought: Boolean(this.onThought),
       baseDelay,
       valueNet: valueNetWeightOf(settings.valueNet),
+      aiState,
     }, ctx.ruleset)
+    if (decision.aiState) this.handState = decision.aiState
     this.publishThought(decision.thought)
     await this.wait(decision.thought?.delayMs ?? baseDelay)
     return this.mapTurn(decision)
@@ -481,6 +495,7 @@ export class JiananAiController implements JiananController {
   async requestClaim(ctx: JiananClaimContext): Promise<JiananClaimAction> {
     const baseDelay = this.delays.claim
     const decision = await runJiananAiClaim({
+      aiState: this.sessionFor(ctx.roundId),
       hand: ctx.hand,
       exposedMelds: ctx.exposedMelds,
       melds: ctx.melds,
@@ -504,6 +519,7 @@ export class JiananAiController implements JiananController {
       emitThought: Boolean(this.onThought),
       baseDelay,
     })
+    if (decision.aiState) this.handState = decision.aiState
     this.publishThought(decision.thought)
     await this.wait(decision.thought?.delayMs ?? baseDelay)
     if (decision.kind === 'gang') return { kind: 'gang' }
@@ -517,6 +533,7 @@ export class JiananAiController implements JiananController {
     const baseDelay = this.delays.claim
     // 吃也用同一套综合评估挑最合适的吃法；不划算就过。
     const decision = await runJiananAiClaim({
+      aiState: this.sessionFor(ctx.roundId),
       hand: ctx.hand,
       exposedMelds: ctx.exposedMelds ?? 0,
       melds: ctx.melds,
@@ -540,6 +557,7 @@ export class JiananAiController implements JiananController {
       emitThought: Boolean(this.onThought),
       baseDelay,
     })
+    if (decision.aiState) this.handState = decision.aiState
     this.publishThought(decision.thought)
     await this.wait(decision.thought?.delayMs ?? baseDelay)
     if (decision.kind === 'chi') return { kind: 'chi', meld: decision.meld }
@@ -572,7 +590,20 @@ export class JiananAiController implements JiananController {
   }
 
   onDiscarded(): void {}
-  reset(): void {}
+  reset(): void {
+    this.handState = null
+    this.handRoundId = undefined
+  }
+
+  /** 取当前手牌会话；显式 roundId 变化时视为新的一局并重建。 */
+  private sessionFor(roundId?: number): HandAiState {
+    if (roundId !== undefined && this.handRoundId !== undefined && roundId !== this.handRoundId) {
+      this.handState = null
+    }
+    if (roundId !== undefined) this.handRoundId = roundId
+    if (!this.handState) this.handState = createHandAiState(this.getStyle())
+    return this.handState
+  }
 
   private mapTurn(decision: JiananTurnDecision): JiananTurnAction {
     switch (decision.kind) {

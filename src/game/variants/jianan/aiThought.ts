@@ -41,7 +41,7 @@ export interface ThoughtFacts {
   /** 笃定程度：0 = 两个候选几乎一样纠结；越大越没悬念。 */
   topGap: number
   /** 计划/性格把原最优改掉的原因。 */
-  changedBy: 'guard' | 'big' | 'mix' | null
+  changedBy: 'guard' | 'big' | 'mix' | 'mistake' | null
   wallCount: number
   /** 控制器的基础停顿（turn 650 / afterKong 550 / claim 500；测试传 0）。 */
   baseDelay: number
@@ -57,7 +57,7 @@ export interface DiscardTrace {
   danger: number
   candidates: number
   topGap: number
-  changedBy: 'guard' | 'big' | 'mix' | null
+  changedBy: 'guard' | 'big' | 'mix' | 'mistake' | null
 }
 
 export function emptyDiscardTrace(): DiscardTrace {
@@ -161,6 +161,12 @@ function discardLine(facts: ThoughtFacts): { text: string; tone: AiThoughtTone }
   if (facts.changedBy === 'mix') {
     return {
       text: pick(['换个手感，打这张试试。', '换条路走走。'], rand),
+      tone: 'calm',
+    }
+  }
+  if (facts.changedBy === 'mistake') {
+    return {
+      text: pick(['差不多，就这张吧。', '换一张试试，差不多。'], rand),
       tone: 'calm',
     }
   }

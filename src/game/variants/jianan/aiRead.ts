@@ -7,14 +7,15 @@
 //      按 300 元封顶估算实际胡牌收入（封顶后继续博精不再增值），不再无上限奖励刷倍数；
 //   3. 弃精转德国：手牌有精当万能牌不能胡，只要打掉精后仍听牌/一向听，
 //      就主动弃精去吃博精倍率 / 转成无精或精还原的合法胡牌；
-//   4. 防守：按对手副露数、牌河长度、墙余估威胁，按牌型（中张/幺九/字牌）、已见张数、
-//      对手现物、筋（对手打过 r±3）、壁（四张全见）与染手/弃牌花色迹象估放炮危险；
-//      自己离听牌越远、越到残局越保守，已听牌则只做微调；
+//   4. 防守：按对手本局行为档案（牌河/副露在线读出的染手、听牌信号与花色保留度）估威胁与
+//      放炮危险（牌型、已见张数、现物、筋、壁）；推精点炮必须对手已博精，只对已博精对手按
+//      其博精倍数对应的封顶赔付折算代价；离听牌越远、越到残局越保守，已听牌仍保留实质防守；
 //   5. 番型：七对（4 番）/十三烂（2 番）/七星（4 番）的潜力按各自倍数加权，鼓励朝高番做牌。
 import type { Meld, TileType } from '../../core/contracts/types'
 import { HONORS } from '../../core/rules/tiles'
 import type { HandProgress } from '../../shared/ai/handProgress'
 import { winCapAmount } from '../../core/local/tableMoney'
+import { buildOpponentProfile, type OpponentProfile } from './aiOpponentProfile'
 
 /** 十三烂/七星十三烂潜力：缺陷越少、字牌越齐、精牌越多越接近。 */
 export function shiSanLanPotential(hand: readonly TileType[], jokers: readonly TileType[]) {
@@ -72,10 +73,19 @@ export interface ReadContext {
   publicTiles?: readonly TileType[]
   wallCount?: number
   selfDiscards?: readonly TileType[]
+  /** 本局正/副精：推精点炮要求胡牌者「无博精不可点炮」，生产调用必传。 */
+  jokers?: readonly TileType[]
 }
 
 const SUITED = /^([mps])([1-9])$/
-const TUIJING_TILE_DANGER_SCALE = 15
+/** 未传 jokers 时的旧口径危险系数（仅用于向后兼容的离线调用）。 */
+const LEGACY_TILE_DANGER_SCALE = 15
+
+/**
+ * 元→候选分折算：按 2 分/元计入候选分，使高博精对手的期望赔付能与听牌 +80 同量纲。
+ */
+const RON_LOSS_SCORE_PER_YUAN = 2
+
 
 /** 单张牌的基础放炮危险（中张最危险，字牌/幺九最安全）。 */
 export function tileBaseDanger(tile: TileType): number {
@@ -114,22 +124,6 @@ export function maxOpponentThreat(opponents: readonly OpponentView[] | undefined
   return worst
 }
 
-/** 副露集中的花色（染手嫌疑）；没有明显集中返回 null。 */
-function suitFocus(opponent: OpponentView): { suit: string; honors: boolean } | null {
-  if (opponent.melds.length < 2) return null
-  const counts: Record<string, number> = { m: 0, p: 0, s: 0 }
-  let honors = 0
-  for (const meld of opponent.melds) {
-    const suit = meld.tile[0]
-    if (suit === 'm' || suit === 'p' || suit === 's') counts[suit] += 1
-    else honors += 1
-  }
-  for (const suit of ['m', 'p', 's']) {
-    if (counts[suit] / opponent.melds.length >= 0.7) return { suit, honors: honors > 0 }
-  }
-  return null
-}
-
 function countTile(tiles: readonly TileType[], tile: TileType): number {
   let count = 0
   for (const item of tiles) if (item === tile) count += 1
@@ -166,7 +160,12 @@ function aliveSequenceShapes(suit: string, rank: number, context: ReadContext): 
 }
 
 /** 对单个对手的放炮危险率（0~1.3）。 */
-export function dangerRateAgainst(tile: TileType, opponent: OpponentView, context: ReadContext): number {
+export function dangerRateAgainst(
+  tile: TileType,
+  opponent: OpponentView,
+  context: ReadContext,
+  profile: OpponentProfile = buildOpponentProfile(opponent.discards, opponent.melds),
+): number {
   let rate = tileBaseDanger(tile)
   const seen = seenCount(tile, context)
   const unseen = Math.max(0, 4 - seen)
@@ -189,50 +188,79 @@ export function dangerRateAgainst(tile: TileType, opponent: OpponentView, contex
       else if (shapes.alive < shapes.total) rate *= 0.75
     }
   }
-  // 牌河很长时，某门丢得特别多（≥5 张）说明他大多不要那门，剩下该门的牌相对安全。
-  if (opponent.discards.length >= 8) {
-    const suit = tile[0]
-    if (suit === 'm' || suit === 'p' || suit === 's') {
-      const discardedOfSuit = opponent.discards.filter((item) => item[0] === suit).length
+  // 旧有阈值保留：牌河 ≥8 张且某门已丢 ≥5 张，说明大多不要那门，该门相对安全。
+  const tileSuit = SUITED.exec(tile)?.[1]
+  if (tileSuit === 'm' || tileSuit === 'p' || tileSuit === 's') {
+    if (opponent.discards.length >= 8) {
+      const discardedOfSuit = opponent.discards.filter((item) => item[0] === tileSuit).length
       if (discardedOfSuit >= 5) rate *= 0.78
+    } else if (profile.suitHold[tileSuit] >= 0.7) {
+      // 短牌河：某门几乎没打只轻轻加一点（样本少，不比旧阈值强）。
+      rate *= 1.06
     }
   }
-  const focus = suitFocus(opponent)
-  if (focus) {
-    const suit = tile[0]
-    if (suit === 'm' || suit === 'p' || suit === 's') {
-      rate *= suit === focus.suit ? 1.25 : 0.55
+  // 染手/做一色：副露集中（高置信）沿用原强度，纯牌河推断（低置信）只轻轻加一点。
+  if (profile.focusSuit && profile.focusConfidence > 0) {
+    const conf = profile.focusConfidence
+    const strong = conf >= 0.7
+    if (tileSuit === 'm' || tileSuit === 'p' || tileSuit === 's') {
+      if (strong) rate *= tileSuit === profile.focusSuit ? 1.25 : 0.55
+      else rate *= tileSuit === profile.focusSuit ? 1 + 0.15 * conf : 1 - 0.25 * conf
     } else {
-      rate *= focus.honors ? 0.9 : 0.5
+      const honorsRelevant = opponent.melds.some((meld) => !SUITED.test(meld.tile))
+      if (strong) rate *= honorsRelevant ? 0.9 : 0.5
+      else rate *= honorsRelevant ? 0.92 : Math.max(0.6, 0.78 - 0.1 * conf)
     }
   }
   return Math.min(1.3, rate)
 }
 
 /**
+ * 推精点炮赔付估算（元，1 元场）：按 12×博精倍数作风险基数，每家胡牌项封顶 300。
+ */
+export function estimatedRonPaymentYuan(boJingMultiplier: number, cap = winCapAmount()): number {
+  if (!Number.isFinite(cap) || cap <= 0) return 0
+  const mult = Math.max(1, Math.floor(boJingMultiplier))
+  return Math.min(cap, 12 * mult)
+}
+
+/**
  * 弃一张牌的放炮代价（与 AI 候选分同量纲）。
- * 一次弃牌最多被一家胡，所以取威胁最大的一家，而不是三家相加。
+ * 推精点炮要求胡牌者「无精且已博精」（canTuiJingWinOnDiscard）：未博精者只能自摸，接不了点炮，
+ * 因此只把已博精对手计入放炮风险，并按其博精倍数对应的真实赔付折算罚分；
+ * 对手威胁叠加本局行为读出的听牌信号（buildOpponentProfile）。
+ * 一次弃牌最多被一家胡，所以取风险最大的一家，而不是三家相加。
  */
 export function discardDanger(tile: TileType, context: ReadContext): number {
   const opponents = context.opponents ?? []
   if (!opponents.length) return 0
-  const scale = TUIJING_TILE_DANGER_SCALE
   const wallCount = context.wallCount ?? 99
+  const jokers = context.jokers
+
   let worst = 0
   for (const opponent of opponents) {
-    const threat = opponentThreat(opponent, wallCount)
+    const profile = buildOpponentProfile(opponent.discards, opponent.melds)
+    const threat = Math.min(1, opponentThreat(opponent, wallCount) + profile.tenpaiTell)
     if (threat <= 0) continue
-    worst = Math.max(worst, threat * dangerRateAgainst(tile, opponent, context))
+    let lossScore: number
+    if (jokers?.length) {
+      const boJing = boJingMultiplierFromRiver(opponent.discards, jokers)
+      if (boJing <= 1) continue
+      lossScore = estimatedRonPaymentYuan(boJing) * RON_LOSS_SCORE_PER_YUAN
+    } else {
+      lossScore = LEGACY_TILE_DANGER_SCALE
+    }
+    worst = Math.max(worst, threat * dangerRateAgainst(tile, opponent, context, profile) * lossScore)
   }
-  return worst * scale
+  return worst
 }
 
-/** 攻防权重：已听牌轻防守（推）、离听牌越远越保守（弃）、残局加大、早巡减小。 */
+/** 攻防权重：已听牌仍保留实质防守（不把放炮罚分压到 0.5）、离听牌越远越保守、残局加大、早巡减小。 */
 export function dangerWeight(ready: boolean, shanten: number, wallCount?: number): number {
-  let weight = ready ? 0.5 : shanten <= 1 ? 0.85 : 1.25
+  let weight = ready ? 0.75 : shanten <= 1 ? 0.95 : 1.25
   const wall = wallCount ?? 70
-  if (wall <= 24) weight *= 1.3
-  else if (wall > 70) weight *= 0.55
+  if (wall <= 24) weight *= 1.25
+  else if (wall > 70) weight *= 0.6
   return weight
 }
 

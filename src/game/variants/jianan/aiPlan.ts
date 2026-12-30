@@ -200,5 +200,6 @@ export function applyPlanToStyle(
     efficiencyScale: base.efficiencyScale * plan.efficiencyScale,
     valueScale: base.valueScale * plan.valueScale,
     claimBias: base.claimBias + plan.claimBias,
+    ...(base.mistakeChance !== undefined ? { mistakeChance: base.mistakeChance } : {}),
   }
 }

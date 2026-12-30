@@ -29,6 +29,9 @@ import {
   type ReadContext,
 } from './aiRead'
 import { applyPlanToStyle, choosePlan, type AiPlan, type TableSituation } from './aiPlan'
+import { advanceHandAiState, type HandAiState } from './aiHandSession'
+import type { HandRouteId } from './aiRoutePlan'
+import type { SuitKey } from './aiOpponentProfile'
 import { extractValueFeatures, valueNetScore, type ValueFeatureState } from './aiValueNet'
 import {
   composeThought,
@@ -96,14 +99,14 @@ export type JiananTurnDecision = (
   | { kind: 'added-kong'; meldIndex: number }
   | { kind: 'concealed-kong'; tile: TileType }
   | { kind: 'discard'; handIndex: number }
-) & { thought?: AiThought }
+) & { thought?: AiThought; aiState?: HandAiState }
 
 export type JiananClaimAction = (
   | { kind: 'gang' }
   | { kind: 'peng'; discardIndex?: number }
   | { kind: 'chi'; meld: ChiMeld }
   | { kind: 'pass' }
-) & { thought?: AiThought }
+) & { thought?: AiThought; aiState?: HandAiState }
 
 export type JiananRobKongAction = 'win' | 'pass'
 
@@ -139,6 +142,8 @@ export interface JiananTurnView {
   baseDelay?: number
   /** 小型价值网络权重（>0 启用）：候选分差接近时按价值网络估计的长期收益修正排序。 */
   valueNet?: number | null
+  /** 可选：每手牌 AI 会话状态（控制器持有并逐回合传入/收回）；不传走旧的逐回合计划逻辑。 */
+  aiState?: HandAiState | null
 }
 
 export interface JiananClaimView {
@@ -175,6 +180,8 @@ export interface JiananClaimView {
   emitThought?: boolean
   /** 基础停顿（毫秒），用于把思考难度换算成停顿时长；不传按 0。 */
   baseDelay?: number
+  /** 可选：每手牌 AI 会话状态（控制器持有并逐回合传入/收回）；不传走旧的逐回合计划逻辑。 */
+  aiState?: HandAiState | null
 }
 
 /** 是否启用「拟人积极」评估：吉安推精。 */
@@ -305,13 +312,15 @@ function kongKeepsShape(bestWaits: number, afterWaits: number) {
 export function decideTurn(view: JiananTurnView, random: () => number = Math.random): JiananTurnDecision {
   const wantThought = view.emitThought === true
   const threat = wantThought ? maxOpponentThreat(view.opponents, view.wallCount) : 0
+  let sessionState: HandAiState | null = view.aiState ?? null
   const finish = (
     decision: JiananTurnDecision,
     facts: Partial<ThoughtFacts> & { action: AiThoughtAction },
   ): JiananTurnDecision => {
-    if (!wantThought) return decision
+    const out: JiananTurnDecision = sessionState ? { ...decision, aiState: sessionState } : decision
+    if (!wantThought) return out
     return {
-      ...decision,
+      ...out,
       thought: composeThought({
         action: facts.action,
         plan: facts.plan ?? null,
@@ -414,21 +423,48 @@ export function decideTurn(view: JiananTurnView, random: () => number = Math.ran
   }
 
   // 局内计划（只在对局上下文存在时启用）：先按当前手牌/威胁/桌面分差定打法，再据此调权重。
-  // 局内计划（只在对局上下文存在时启用）：先按当前手牌/威胁/桌面分差定打法，再据此调权重。
-  const plan = persona
-    ? tablePlanFor({
-      hand: view.hand,
-      jokers: view.jokers,
-      exposedMelds: view.exposedMelds,
-      opponents: view.opponents,
-      selfDiscards: view.selfDiscards,
-      wallCount: view.wallCount,
-      style: view.style,
-      situation: view.situation,
-      ready: personaReady.ready,
-      shanten: personaReady.ready ? 0 : bestDiscardShanten(view.hand, view.exposedMelds, view.jokers, rulesetId, jokerSubstitutes),
-    })
-    : null
+  // 若控制器带来了每手牌会话状态，则走连续意图 + 路线惯性 + 对手记忆；否则保持旧的逐回合计划。
+  let plan: AiPlan | null = null
+  let route: HandRouteId | undefined
+  let focusSuit: SuitKey | null | undefined
+  if (persona) {
+    const shanten = personaReady.ready
+      ? 0
+      : bestDiscardShanten(view.hand, view.exposedMelds, view.jokers, rulesetId, jokerSubstitutes)
+    if (view.aiState) {
+      const advanced = advanceHandAiState(view.aiState, {
+        hand: view.hand,
+        melds: view.melds,
+        exposedMelds: view.exposedMelds,
+        jokers: view.jokers,
+        selfDiscards: view.selfDiscards,
+        opponents: view.opponents,
+        wallCount: view.wallCount,
+        ready: personaReady.ready,
+        shanten,
+        specialScore: patternPotentialInfo([...view.hand], view.exposedMelds, view.jokers).specialScore,
+        style: view.style,
+        situation: view.situation,
+      }, random)
+      sessionState = advanced.state
+      plan = advanced.plan
+      route = advanced.state.route
+      focusSuit = advanced.state.focusSuit
+    } else {
+      plan = tablePlanFor({
+        hand: view.hand,
+        jokers: view.jokers,
+        exposedMelds: view.exposedMelds,
+        opponents: view.opponents,
+        selfDiscards: view.selfDiscards,
+        wallCount: view.wallCount,
+        style: view.style,
+        situation: view.situation,
+        ready: personaReady.ready,
+        shanten,
+      })
+    }
+  }
 
   const trace = emptyDiscardTrace()
   const handIndex = chooseDiscardIndex(view.hand, view.jokers, random, {
@@ -447,6 +483,8 @@ export function decideTurn(view: JiananTurnView, random: () => number = Math.ran
     kongBloom: view.kongBloom,
     style: view.style,
     plan,
+    route,
+    focusSuit,
     situation: view.situation,
     trace: wantThought ? trace : undefined,
     // 刚吃/碰完的回合：不把刚拿进来的那种牌原样打回去（例如手上有重复的一张），避免「吃一条打一条」。
@@ -538,13 +576,15 @@ function personaDeclineDiscardGang(view: JiananClaimView, rulesetId: string): bo
 export function decideClaim(view: JiananClaimView): JiananClaimAction {
   const wantThought = view.emitThought === true
   const threat = wantThought ? maxOpponentThreat(view.opponents, view.wallCount) : 0
+  let sessionState: HandAiState | null = view.aiState ?? null
   const finish = (
     decision: JiananClaimAction,
     facts: Partial<ThoughtFacts> & { action: AiThoughtAction },
   ): JiananClaimAction => {
-    if (!wantThought) return decision
+    const out: JiananClaimAction = sessionState ? { ...decision, aiState: sessionState } : decision
+    if (!wantThought) return out
     return {
-      ...decision,
+      ...out,
       thought: composeThought({
         action: facts.action,
         plan: facts.plan ?? null,
@@ -598,21 +638,48 @@ export function decideClaim(view: JiananClaimView): JiananClaimAction {
     extras,
   )
   // 吃碰前先按当前手牌与桌面形势定计划，再用叠了计划的牌风评估吃碰收益。
-  const plan = persona
-    ? tablePlanFor({
-      hand: view.hand,
-      jokers: view.jokers,
-      exposedMelds: view.exposedMelds,
-      opponents: view.opponents,
-      selfDiscards: view.selfDiscards,
-      wallCount: view.wallCount,
-      style: view.style,
-      situation: view.situation,
-      ready: baseline.ready,
-      shanten: baseline.ready ? 0 : Math.max(1, baseline.progress.shanten),
-    })
-    : null
+  let plan: AiPlan | null = null
+  let route: HandRouteId | undefined
+  let focusSuit: SuitKey | null | undefined
+  if (persona) {
+    const shanten = baseline.ready ? 0 : Math.max(1, baseline.progress.shanten)
+    if (view.aiState) {
+      const advanced = advanceHandAiState(view.aiState, {
+        hand: view.hand,
+        melds: view.melds,
+        exposedMelds: view.exposedMelds,
+        jokers: view.jokers,
+        selfDiscards: view.selfDiscards,
+        opponents: view.opponents,
+        wallCount: view.wallCount,
+        ready: baseline.ready,
+        shanten,
+        specialScore: baseline.specialScore,
+        style: view.style,
+        situation: view.situation,
+      })
+      sessionState = advanced.state
+      plan = advanced.plan
+      route = advanced.state.route
+      focusSuit = advanced.state.focusSuit
+    } else {
+      plan = tablePlanFor({
+        hand: view.hand,
+        jokers: view.jokers,
+        exposedMelds: view.exposedMelds,
+        opponents: view.opponents,
+        selfDiscards: view.selfDiscards,
+        wallCount: view.wallCount,
+        style: view.style,
+        situation: view.situation,
+        ready: baseline.ready,
+        shanten,
+      })
+    }
+  }
   if (plan) extras.style = applyPlanToStyle(view.style, plan)
+  extras.route = route
+  extras.focusSuit = focusSuit
   const candidates: Array<{
     action: Exclude<JiananClaimAction, { kind: 'pass' }>
     quality: DiscardQuality
@@ -759,6 +826,9 @@ interface DiscardExtras {
   style?: PlayStyleTuning | null
   /** 可选：桌面金钱形势（本家与其余三家的余额/积分）。 */
   situation?: TableSituation | null
+  /** 路线层当前选中路线与染手目标花色。 */
+  route?: HandRouteId
+  focusSuit?: SuitKey | null
 }
 
 function jiananProgress(
@@ -996,6 +1066,8 @@ function discardQuality(
       publicTiles,
       wallCount,
       selfDiscards: selfAfter,
+      jokers,
+
     }
     const danger = discardDanger(discarded, readContext)
     dangerScore = danger
@@ -1015,6 +1087,12 @@ function discardQuality(
       + floatBonus * (style?.floatScale ?? 1)
       + efficiency * (style?.efficiencyScale ?? 1)
       - dangerPenalty
+    // 染手路线：留目标花色本身给一点点额外牌值，不改变牌效/危险的量纲。
+    if (extras.route === 'flush' && extras.focusSuit) {
+      const focusAfter = afterDiscard.reduce((count, tile) => count + (tile[0] === extras.focusSuit ? 1 : 0), 0)
+      netScore += focusAfter * 1.2
+      valueScore += focusAfter * 0.3
+    }
   }
   return {
     ready,
@@ -1030,6 +1108,9 @@ function discardQuality(
     progress: effectiveProgress,
   }
 }
+
+/** 失误时允许挑次优候选的最大分差：只和「差不多」的牌换，不故意拆好型、送大炮。 */
+const MISTAKE_CHOICE_WINDOW = 18
 
 function handQualityAttackScore(waits: TileType[], effectiveRemaining: number, specialScore: number, lateGame = false) {
   // 残局未听牌时更看重听口（冲牌）：攻击分整体上调。
@@ -1123,6 +1204,8 @@ export function valueNetFeaturesForHand(input: ValueNetHandInput): number[] {
       publicTiles,
       wallCount: input.wallCount,
       selfDiscards: selfAfter,
+      jokers,
+
     })
     : 0
   const others = input.situation?.opponentScores ?? []
@@ -1266,6 +1349,9 @@ interface DiscardOptions {
   situation?: TableSituation | null
   /** 可选：已定好的局内计划（decideTurn 预计算后传入，避免重复算向听）；不传则按上下文自动定。 */
   plan?: AiPlan | null
+  /** 可选：手牌会话选中的路线与染手目标花色（给路线专属的轻微弃牌偏好用）。 */
+  route?: HandRouteId
+  focusSuit?: SuitKey | null
   /** 小型价值网络权重（>0 启用）：候选分差接近时按价值网络估计的长期收益修正排序。 */
   valueNet?: number | null
   /** 刚吃/碰进来的牌：尽量不原样打出（避免「吃一条打一条」的观感）。 */
@@ -1316,6 +1402,8 @@ export function chooseDiscardIndex(
     exposedTripletMeldCount: options.exposedTripletMeldCount,
     kongBloom: options.kongBloom,
     style: applyPlanToStyle(options.style, plan),
+    route: options.route,
+    focusSuit: options.focusSuit,
   }
   // 拟人积极模式把精牌也放进候选：手牌有精当万能牌不能胡，打完精仍保持听牌/一向听就主动弃精转德国或吃博精倍率。
   const rawCandidates = persona
@@ -1540,6 +1628,28 @@ export function chooseDiscardIndex(
           return mixed.index
         }
         return best!.index ?? 0
+      }
+    }
+  }
+  // 难度失误率：低档位/低赛区偶尔在「状态相同、分差不大」的候选中改选次优，像人看漏一手；
+  // 高档位/高赛区几乎不失误。注入 () => 0 的确定性调用永远选最优（回退/测试口径不变）。
+  const mistakeChance = extras.style?.mistakeChance ?? 0
+  if (persona && bestQuality && mistakeChance > 0 && shortlist.length > 1) {
+    const roll = random()
+    if (roll > 1 - mistakeChance) {
+      const pool = shortlist.slice(1).filter((item) => {
+        if (!item.quality) return false
+        if (item.quality.ready !== bestQuality.ready) return false
+        if (!item.quality.ready && item.quality.progress.shanten !== bestQuality.progress.shanten) return false
+        return bestQuality.netScore - item.quality.netScore <= MISTAKE_CHOICE_WINDOW
+      })
+      if (pool.length) {
+        const pick = Math.min(pool.length - 1, Math.floor(random() * Math.min(pool.length, 2)))
+        const slipped = pool[Math.max(0, pick)] ?? best
+        if (slipped) {
+          record(slipped, 'mistake')
+          return slipped.index
+        }
       }
     }
   }
