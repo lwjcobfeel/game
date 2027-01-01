@@ -492,3 +492,33 @@ describe('推精带精自摸因封顶放行', () => {
     expect(rejected.kind).toBe('discard')
   })
 })
+
+describe('推精高倍封顶：精恢复万能牌口径', () => {
+  const jokers: TileType[] = ['m2', 'm3']
+  // 副精 m3 按牌面是孤张（自然口径下的废牌）。
+  const hand: TileType[] = ['p7', 's5', 'm9', 'p1', 's7', 'm7', 's5', 'm1', 'm3', 'm6', 'p5', 'west', 'west', 's8']
+
+  it('牌河已到 ×256（4 张正精）时精就是合法万能牌：孤张副精也留住，改打别的牌', () => {
+    const index = chooseDiscardIndex(hand, jokers, () => 0, {
+      exposedMelds: 0, visibleTiles: hand, publicTiles: [], wallCount: 50,
+      persona: true, rulesetId: 'jianan-legacy', selfDiscards: ['m2', 'm2', 'm2', 'm2'], jokerSubstitutes: [], opponents: [],
+    })
+    expect(hand[index]).not.toBe('m3')
+  })
+
+  it('×128（3 张正精 + 1 张副精）同样已过封顶门槛：留住副精当万能', () => {
+    const index = chooseDiscardIndex(hand, jokers, () => 0, {
+      exposedMelds: 0, visibleTiles: hand, publicTiles: [], wallCount: 50,
+      persona: true, rulesetId: 'jianan-legacy', selfDiscards: ['m2', 'm2', 'm2', 'm3'], jokerSubstitutes: [], opponents: [],
+    })
+    expect(hand[index]).not.toBe('m3')
+  })
+
+  it('×64（3 张正精）平胡带精自摸 4×64=256 还打不爆 300 封顶：孤张副精按自然牌打掉', () => {
+    const index = chooseDiscardIndex(hand, jokers, () => 0, {
+      exposedMelds: 0, visibleTiles: hand, publicTiles: [], wallCount: 50,
+      persona: true, rulesetId: 'jianan-legacy', selfDiscards: ['m2', 'm2', 'm2'], jokerSubstitutes: [], opponents: [],
+    })
+    expect(hand[index]).toBe('m3')
+  })
+})

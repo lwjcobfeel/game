@@ -17,6 +17,7 @@ import {
   progressValue,
   shapeValue,
   tileBaseDanger,
+  wildcardCapLegal,
   type OpponentView,
   type ReadContext,
 } from './aiRead'
@@ -307,5 +308,13 @@ describe('aiRead 牌效与牌型', () => {
   it('有副露或手牌过短时不强行计特殊牌型', () => {
     expect(patternPotentialInfo(['m1', 'm2'], 0, []).specialScore).toBe(0)
     expect(patternPotentialInfo(['m1', 'm1', 'p2', 'p2', 's3', 's3', 'east', 'east'], 1, []).specialScore).toBe(0)
+  })
+})
+
+describe('博精倍率封顶门槛', () => {
+  it('带精万能平胡自摸要 4×倍率 > 300 才封顶放行：64 倍不够、128/256 倍可以', () => {
+    expect(wildcardCapLegal(64)).toBe(false)
+    expect(wildcardCapLegal(128)).toBe(true)
+    expect(wildcardCapLegal(256)).toBe(true)
   })
 })

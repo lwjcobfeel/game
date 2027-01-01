@@ -323,6 +323,16 @@ export function estimatedCappedWinYuan(multiplier: number, deutsch: boolean, bas
   return dealerPays + nonDealerPays * 2
 }
 
+/**
+ * 博精倍率是否已高到「带精万能自摸（哪怕平胡 1 番）也能至少把一家打爆 300 封顶」。
+ * 达到这个倍率后精牌事实上就是合法万能牌（自摸靠封顶放行即可胡），继续为刷倍率弃精毫无收益
+ * （封顶后收入不再增加），反而丢掉万能牌听口速度。
+ */
+export function wildcardCapLegal(multiplier: number, cap = winCapAmount()): boolean {
+  if (!Number.isFinite(cap) || cap <= 0) return false
+  return 4 * Math.max(1, Math.floor(multiplier)) > cap
+}
+
 /** 推精牌值加成：德国、博精（封顶感知）、特殊牌型倍数。
  * `deutsch` 不传时按手牌无精算；AI 按自然牌评估精还原时显式传 true。 */
 export function handValueBonus(input: {
