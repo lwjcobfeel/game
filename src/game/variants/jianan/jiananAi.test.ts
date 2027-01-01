@@ -447,6 +447,16 @@ describe('新规则：带精自摸封顶与博精封顶感知', () => {
     })
     expect(hand[index]).toBe('north')
   })
+
+  it('手握 3 张正精时主动打出一张启动博精，而不是一直攥着带精万能牌', () => {
+    const jokers: TileType[] = ['m2', 'm3']
+    const hand: TileType[] = ['m2', 'm2', 'm2', 'p6', 'm1', 'p4', 'p8', 's5', 's8', 'm3', 's3', 's4', 's2', 'red']
+    const index = chooseDiscardIndex(hand, jokers, () => 0, {
+      exposedMelds: 0, visibleTiles: hand, publicTiles: [], wallCount: 60,
+      persona: true, rulesetId: 'jianan-legacy', selfDiscards: [], jokerSubstitutes: [], opponents: [],
+    })
+    expect(hand[index]).toBe('m2')
+  })
 })
 
 describe('推精带精自摸因封顶放行', () => {

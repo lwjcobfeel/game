@@ -275,7 +275,7 @@ describe('aiRead 牌值与博精', () => {
       selfDiscardsAfter: ['s8'], postShanten: 1, postReady: false,
     })
     expect(twoJokersReady).toBe(66)
-    expect(twoJokersNear).toBe(26)
+    expect(twoJokersNear).toBe(50)
     expect(lastJokerReady).toBe(74)
     expect(twoJokersReady).toBeLessThan(lastJokerReady)
   })

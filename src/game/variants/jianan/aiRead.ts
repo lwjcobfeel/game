@@ -355,10 +355,20 @@ export function jokerFloatBonus(input: {
   postShanten: number
   postReady: boolean
 }): number {
-  const { handAfter, jokers, postShanten, postReady } = input
+  const { handAfter, jokers, selfDiscardsAfter, postShanten, postReady } = input
   const remainingJokers = handAfter.filter((tile) => jokers.includes(tile)).length
   if (postReady) return 46 + (remainingJokers === 0 ? 28 : 20)
-  if (postShanten === 1) return 16 + (remainingJokers === 0 ? 12 : 10)
+  const multiplier = Math.max(1, boJingMultiplierFromRiver(selfDiscardsAfter, jokers))
+  if (postShanten === 1) {
+    const base = 16 + (remainingJokers === 0 ? 12 : 10)
+    if (remainingJokers === 0) return base
+    // 手里还攥着精时，先打一张是朝博精/德国推进的第一步：按已打出的倍率和剩余精张数
+    // 给后续还能翻倍的潜力加成，避免因为万能牌进张多而一直抱着多张精不打。
+    return base + Math.min(48, 12 * remainingJokers * Math.log2(multiplier))
+  }
+  // 手握 3 张及以上精时，哪怕弃一张暂时退到二向听，也要给「开始泄精」的起步奖励：
+  // 否则三张正精会因为带精牌效一直更高而永远打不出去（博精 ×64 的路线无法启动）。
+  if (remainingJokers >= 2) return Math.min(72, 18 * remainingJokers * Math.log2(multiplier))
   return 0
 }
 
