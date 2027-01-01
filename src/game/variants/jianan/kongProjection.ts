@@ -1,6 +1,6 @@
 import type { TileType } from '../../core/contracts/types'
 import { TILE_TYPES } from '../../core/rules/tiles'
-import { JIANAN_RULESET, matchingCount } from './jiananRules'
+import { matchingCount, naturalWaitingTiles } from './jiananRules'
 
 export type ProjectedKongKind = 'discard-gang' | 'concealed-kong'
 
@@ -44,10 +44,8 @@ function postKongHand(input: KongProjectionInput): TileType[] | null {
 export function projectKongBloom(input: KongProjectionInput): KongProjection {
   const postHand = postKongHand(input)
   if (!postHand) return { legal: false, postKongHand: [], waits: [], drawableTiles: [], guaranteedKongBloom: false }
-  const waits = JIANAN_RULESET.win.waitingTiles(postHand, input.exposedMelds + 1, {
-    jokers: input.jokers,
-    jokerSubstitutes: ['white'],
-  })
+  // 精当万能牌用不能胡（只有封顶放行例外，不在这里预测）；杠后听口按精的牌面自然算。
+  const waits = naturalWaitingTiles(postHand, input.exposedMelds + 1, input.jokers, [])
   const visible = input.visibleTiles ?? []
   const drawableTiles = TILE_TYPES.filter((tile) => 4 - matchingCount(visible, tile) > 0)
   const waitSet = new Set(waits)
@@ -60,16 +58,10 @@ export function projectKongBloom(input: KongProjectionInput): KongProjection {
   }
 }
 
-/** 当前摸牌态是否存在一个合法弃牌可进入听牌。 */
+/** 当前摸牌态是否存在一个合法弃牌可进入听牌（精按自然牌面算，可弃精）。 */
 export function hasReadyDiscard(hand: TileType[], exposedMelds: number, jokers: TileType[]): boolean {
-  const protectedTiles = new Set<TileType>(jokers)
-  const hasNatural = hand.some((tile) => !protectedTiles.has(tile))
-  return hand.some((tile, index) => {
-    if (hasNatural && protectedTiles.has(tile)) return false
+  return hand.some((_, index) => {
     const after = hand.filter((_, candidateIndex) => candidateIndex !== index)
-    return JIANAN_RULESET.win.waitingTiles(after, exposedMelds, {
-      jokers,
-      jokerSubstitutes: ['white'],
-    }).length > 0
+    return naturalWaitingTiles(after, exposedMelds, jokers, []).length > 0
   })
 }

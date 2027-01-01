@@ -323,21 +323,24 @@ export function estimatedCappedWinYuan(multiplier: number, deutsch: boolean, bas
   return dealerPays + nonDealerPays * 2
 }
 
-/** 推精牌值加成：德国、博精（封顶感知）、特殊牌型倍数。 */
+/** 推精牌值加成：德国、博精（封顶感知）、特殊牌型倍数。
+ * `deutsch` 不传时按手牌无精算；AI 按自然牌评估精还原时显式传 true。 */
 export function handValueBonus(input: {
   hand: readonly TileType[]
   jokers: readonly TileType[]
   selfDiscards?: readonly TileType[]
   weightedPatternBonus?: number
+  deutsch?: boolean
 }): number {
   const { hand, jokers, selfDiscards = [], weightedPatternBonus = 0 } = input
   let bonus = weightedPatternBonus
   const jokersInHand = hand.filter((tile) => jokers.includes(tile)).length
   const multiplier = Math.max(1, boJingMultiplierFromRiver(selfDiscards, jokers))
-  const deutsch = jokersInHand === 0
+  const deutsch = input.deutsch ?? (jokersInHand === 0)
   bonus += estimatedCappedWinYuan(multiplier, deutsch) * CAPPED_WIN_VALUE_SCALE
   // 没有博精时点炮/抢杠一律不能胡；有一张精在牌河后解锁点炮，给一个小幅加成（再多也只按封顶收入计）。
-  if (multiplier > 1 && deutsch) bonus += 8
+  // 推精点炮还要求手牌一张精都没有，所以手里还握着精时不算这份加成。
+  if (multiplier > 1 && deutsch && jokersInHand === 0) bonus += 8
   return bonus
 }
 

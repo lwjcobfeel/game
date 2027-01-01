@@ -6,19 +6,19 @@
 //   牌值（德国/博精/番型倍数）+ 主动弃精转德国 + 对手威胁与放炮危险（见 aiRead.ts）。
 import type { Meld, TileType } from '../../core/contracts/types'
 import { removeMatches } from '../../core/rules/actions'
-import { canPeng, computeBoJing, evaluateBasePattern, matchingCount, tuijingPatternOptions, waitingTiles, type ChiMeld, JIANAN_RULESET } from './jiananRules'
+import { canPeng, computeBoJing, evaluateBasePattern, matchingCount, naturalWaitingTiles, tuijingPatternOptions, waitingTiles, type ChiMeld, JIANAN_RULESET } from './jiananRules'
 import { winCapAmount } from '../../core/local/tableMoney'
 import type { RuleSet } from '../../core/rules/ruleset'
 import { hasReadyDiscard, projectKongBloom } from './kongProjection'
 import { compareHandProgress, evaluateHandProgress, handShanten, handShapeShanten, type HandProgress } from '../../shared/ai/handProgress'
-import { canTuiJingSelfDrawWin, isTuiJingDeutsch } from './tuijingRules'
+import { canTuiJingSelfDrawWin } from './tuijingRules'
 import type { PlayStyleTuning } from '../../shared/ai/playStyle'
 import {
   boJingMultiplierFromRiver,
   dangerWeight,
   discardDanger,
   handValueBonus,
-  jokerFloatBonus,
+
   maxOpponentThreat,
   patternPotentialInfo,
   progressValue,
@@ -86,17 +86,21 @@ export function chooseFallbackDiscardIndex(hand: readonly TileType[], jokers: re
 
 const waitingCache = new Map<string, TileType[]>()
 
+// 推精：胡牌只认「德国」（手里没有精，或手里的精全部按原牌面使用成胡，即精还原）。
+// 精当万能牌用（非还原）默认不能胡，只有按结算至少一家被封顶 300 元的带精自摸才放行。
+// 因此 AI 算向听/听口/牌效时一律把精当普通牌（按牌面）算，不再把精当万能牌算假进度；
+// 需要判断「带精封顶放行」时另由 effectiveReadyState 单独用万能口径检测。
 function aiWaitingTiles(
   hand: TileType[],
   exposedMelds: number,
-  jokers: TileType[],
+  jokers: readonly TileType[],
   rulesetId: string = JIANAN_RULESET.id,
   jokerSubstitutes: readonly TileType[] = ['white'],
 ) {
   const key = `${rulesetId}|${exposedMelds}|${[...jokers].sort().join(',')}|${[...jokerSubstitutes].sort().join(',')}|${[...hand].sort().join(',')}`
   const cached = waitingCache.get(key)
   if (cached) return cached
-  const waits = waitingTiles(hand, exposedMelds, jokers, [...jokerSubstitutes])
+  const waits = naturalWaitingTiles(hand, exposedMelds, jokers, jokerSubstitutes)
   if (waitingCache.size >= 20_000) waitingCache.delete(waitingCache.keys().next().value!)
   waitingCache.set(key, waits)
   return waits
@@ -227,7 +231,8 @@ function tablePlanFor(input: {
 }): AiPlan | null {
   if (!hasTableContext(input)) return null
   const jokersInHand = input.hand.filter((tile) => input.jokers.includes(tile)).length
-  const specialScore = patternPotentialInfo([...input.hand], input.exposedMelds, [...input.jokers]).specialScore
+  // 推精牌型潜力按自然牌算：精只能按牌面用，不能靠万能牌凑七对/十三烂。
+  const specialScore = patternPotentialInfo([...input.hand], input.exposedMelds, []).specialScore
   return choosePlan({
     ready: input.ready,
     shanten: input.shanten,
@@ -252,7 +257,8 @@ function bestDiscardShanten(
 ): number {
   return Math.max(1, handShanten([...hand], {
     exposedMelds,
-    wildcardTiles: [...wildcardSet(jokers, jokerSubstitutes)],
+    // 精按普通牌面算（自然向听），不把精当万能牌。
+    wildcardTiles: [...wildcardSet([], jokerSubstitutes)],
     waitingTiles: (tiles, exposed) => aiWaitingTiles(tiles, exposed, jokers, rulesetId, jokerSubstitutes),
     specialHands: true,
   }))
@@ -304,8 +310,6 @@ function personaReadyInfo(
 ): { ready: boolean; bestWaits: number } {
   let bestWaits = 0
   for (let index = 0; index < view.hand.length; index += 1) {
-    const tile = view.hand[index]
-    if (view.jokers.includes(tile)) continue
     const rest = view.hand.filter((_, candidateIndex) => candidateIndex !== index)
     const waits = aiWaitingTiles(rest, view.exposedMelds, view.jokers, rulesetId, jokerSubstitutes).length
     if (waits > bestWaits) bestWaits = waits
@@ -394,11 +398,9 @@ export function decideTurn(view: JiananTurnView, random: () => number = Math.ran
       let bestWaits = -1
       for (const index of jokerIndexes) {
         const rest = view.hand.filter((_, candidate) => candidate !== index)
-        const waits = ruleset.win.waitingTiles(rest, view.exposedMelds, {
-          jokers: view.jokers,
-          jokerSubstitutes,
-          exposedTripletMeldCount,
-        }).length
+        const waits = naturalWaitingTiles(
+          rest, view.exposedMelds, view.jokers, jokerSubstitutes, tuijingPatternOptions(exposedTripletMeldCount),
+        ).length
         if (waits > bestWaits) { bestWaits = waits; bestIndex = index }
       }
       return finish({ kind: 'discard', handIndex: bestIndex }, {
@@ -463,7 +465,7 @@ export function decideTurn(view: JiananTurnView, random: () => number = Math.ran
         wallCount: view.wallCount,
         ready: personaReady.ready,
         shanten,
-        specialScore: patternPotentialInfo([...view.hand], view.exposedMelds, view.jokers).specialScore,
+        specialScore: patternPotentialInfo([...view.hand], view.exposedMelds, []).specialScore,
         style: view.style,
         situation: view.situation,
         strategy,
@@ -583,7 +585,7 @@ function shouldTakeConcealedKongPersona(
   jokerSubstitutes: readonly TileType[],
 ): boolean {
   if (!readyInfo.ready) return true
-  const special = patternPotentialInfo(view.hand, view.exposedMelds, view.jokers).specialScore
+  const special = patternPotentialInfo(view.hand, view.exposedMelds, []).specialScore
   if (special >= 12) return false
   const afterKong = view.hand.filter((item) => item !== tile)
   const afterWaits = aiWaitingTiles(afterKong, view.exposedMelds + 1, view.jokers, rulesetId, jokerSubstitutes).length
@@ -598,7 +600,7 @@ function shouldTakeConcealedKong(view: JiananTurnView, _tile: TileType): boolean
 /** 做七对/十三烂等门清牌型时，不把三张的刻子明杠出去。 */
 function personaDeclineDiscardGang(view: JiananClaimView, rulesetId: string): boolean {
   if (view.exposedMelds > 0) return false
-  return patternPotentialInfo(view.hand, view.exposedMelds, view.jokers).specialScore >= 12
+  return patternPotentialInfo(view.hand, view.exposedMelds, []).specialScore >= 12
 }
 
 /** 面对弃牌：能杠必杠（特殊牌型除外）→ 碰/吃的综合分优于过才做（听牌硬优先、一向听提升也积极开副露）→ 过。 */
@@ -886,7 +888,8 @@ function jiananProgress(
 ) {
   return evaluateHandProgress(hand, {
     exposedMelds,
-    wildcardTiles: [...wildcardSet(jokers, jokerSubstitutes)],
+    // 精按牌面自然牌算；只有替身牌（推精为 []）仍按替身口径。
+    wildcardTiles: [...wildcardSet([], jokerSubstitutes)],
     visibleTiles,
     waitingTiles: (tiles, exposed) => aiWaitingTiles(tiles, exposed, jokers, rulesetId, jokerSubstitutes),
     specialHands: true,
@@ -894,35 +897,56 @@ function jiananProgress(
 }
 
 /**
- * 推精：手牌有精当万能牌用（非精还原/德国）时，即使牌形已停也不能胡（见 canTuiJingSelfDrawWin），
- * 不能把它当“已听牌”推胡——若所有听口都必须靠精当万能牌才能成胡，就按未听降为一向听，引导 AI 打掉精或转精还原。
+ * 推精的听牌资格：
+ * 1. 自然听口（无精，或所有精都按牌面还原成胡）→ 真正听牌，任何胡法都成立；
+ * 2. 其余带精万能牌听牌默认不算听（不能胡），只有按自摸结算至少一家被封顶 300 元的
+ *    「封顶放行」大牌才单独算听牌。
+ * 普通向听/牌效一律用自然口径，避免把万能牌算成假进度、导致 AI 抱着精不打。
  */
 function effectiveReadyState(
   rulesetId: string,
   jokers: TileType[],
   hand: readonly TileType[],
   exposedMeldCount: number,
-  rawWaits: readonly TileType[],
-  rawShanten: number,
+  naturalWaits: readonly TileType[],
+  naturalShanten: number,
+  jokerSubstitutes: readonly TileType[],
   options: { selfDiscards?: readonly TileType[]; exposedTripletMeldCount?: number; kongBloom?: boolean } = {},
-): { ready: boolean; shanten: number; capReady: boolean } {
-  if (!rawWaits.length) return { ready: false, shanten: rawShanten, capReady: false }
-  if (rulesetId === 'jianan-legacy') {
+): { ready: boolean; shanten: number; capReady: boolean; naturalReady: boolean; waits: TileType[] } {
+  const naturalReady = naturalWaits.length > 0
+  let capWaits: TileType[] = []
+  if (rulesetId === 'jianan-legacy' && jokers.length > 0 && hand.some((tile) => jokers.includes(tile))) {
     const exposedTripletMeldCount = options.exposedTripletMeldCount ?? 0
-    const hasJoker = hand.some((tile) => jokers.includes(tile))
-    if (hasJoker && !rawWaits.some((tile) => (
-      isTuiJingDeutsch([...hand, tile], jokers, exposedMeldCount, exposedTripletMeldCount)
-    ))) {
-      // 新规则：带精自摸若按带精结算已能触发封顶放行，则等这张精/万能听口也算真正听牌，
-      // 不应再把「带精听牌」一律降为向听或主动拆精。
-      if (rawWaits.some((tile) => jokerWaitBreaksCap(
-        hand, tile, exposedMeldCount, jokers, options.selfDiscards ?? [], exposedTripletMeldCount,
-        options.kongBloom ?? false,
-      ))) return { ready: true, shanten: 0, capReady: true }
-      return { ready: false, shanten: Math.max(1, rawShanten), capReady: false }
-    }
+    // 同一手牌里，自然听口按德国算；带精万能听口只有在能触发 300 封顶放行时才算合法胡。
+    const wildcardWaits = waitingTiles(
+      [...hand],
+      exposedMeldCount,
+      jokers,
+      [...jokerSubstitutes],
+      tuijingPatternOptions(exposedTripletMeldCount),
+    )
+    capWaits = wildcardWaits.filter((tile) => jokerWaitBreaksCap(
+      hand, tile, exposedMeldCount, jokers, options.selfDiscards ?? [], exposedTripletMeldCount,
+      options.kongBloom ?? false,
+    ))
   }
-  return { ready: true, shanten: 0, capReady: false }
+  if (naturalReady || capWaits.length > 0) {
+    const waits = [...new Set<TileType>([...naturalWaits, ...capWaits])]
+    return { ready: true, shanten: 0, capReady: capWaits.length > 0, naturalReady, waits }
+  }
+  return { ready: false, shanten: Math.max(1, naturalShanten), capReady: false, naturalReady: false, waits: [] }
+}
+
+/** 牌值是否按「德国」口径估值：自然听牌（精全按牌面还原）或无精时算德国；
+ * 仅靠带精万能牌封顶放行才听牌、或手里还攥着未还原的精时不算德国。 */
+function deutschValuation(
+  hand: readonly TileType[],
+  jokers: readonly TileType[],
+  state: { capReady: boolean; naturalReady: boolean },
+): boolean {
+  if (state.naturalReady) return true
+  if (state.capReady) return false
+  return !hand.some((tile) => jokers.includes(tile))
 }
 
 function currentHandQuality(
@@ -940,31 +964,33 @@ function currentHandQuality(
   const jokerSubstitutes = extras.jokerSubstitutes ?? ['white']
   const progress = jiananProgress(hand, exposedMelds, jokers, visibleTiles, rulesetId, jokerSubstitutes)
   const rawWaits = progress.waits
-  const effectiveRemaining = rawWaits.reduce((total, tile) => total + remainingCount(tile, visibleTiles), 0)
   const effectiveState = persona
-    ? effectiveReadyState(rulesetId, jokers, hand, exposedMelds, rawWaits, progress.shanten, {
+    ? effectiveReadyState(rulesetId, jokers, hand, exposedMelds, rawWaits, progress.shanten, jokerSubstitutes, {
       selfDiscards: extras.selfDiscards,
       exposedTripletMeldCount: extras.exposedTripletMeldCount,
       kongBloom: extras.kongBloom,
     })
-    : { ready: rawWaits.length > 0, shanten: progress.shanten, capReady: false }
+    : { ready: rawWaits.length > 0, shanten: progress.shanten, capReady: false, naturalReady: rawWaits.length > 0, waits: rawWaits }
   const ready = effectiveState.ready
-  const effectiveProgress: HandProgress = { ...progress, shanten: effectiveState.shanten, waits: rawWaits }
-  const patternInfo = persona ? patternPotentialInfo(hand, exposedMelds, jokers) : null
-  const specialScore = patternInfo ? patternInfo.specialScore : specialPatternScore(hand, exposedMelds, jokers)
+  const waits = effectiveState.waits
+  const effectiveRemaining = waits.reduce((total, tile) => total + remainingCount(tile, visibleTiles), 0)
+  const effectiveProgress: HandProgress = { ...progress, shanten: effectiveState.shanten, waits }
+  const patternInfo = persona ? patternPotentialInfo(hand, exposedMelds, []) : null
+  const specialScore = patternInfo ? patternInfo.specialScore : specialPatternScore(hand, exposedMelds, [])
   const lateGame = (wallCount ?? 99) <= 8
-  const attackScore = handQualityAttackScore(ready ? rawWaits : [], ready ? effectiveRemaining : 0, specialScore, lateGame)
+  const attackScore = handQualityAttackScore(ready ? waits : [], ready ? effectiveRemaining : 0, specialScore, lateGame)
   let netScore = attackScore
   if (persona) {
     const valueBonus = handValueBonus({
       hand, jokers, selfDiscards: extras.selfDiscards, weightedPatternBonus: patternInfo!.weightedBonus,
+      deutsch: deutschValuation(hand, jokers, effectiveState),
     })
-    const efficiency = ready ? 0 : progressValue(effectiveProgress) + shapeValue(hand, jokers) * 0.35
+    const efficiency = ready ? 0 : progressValue(effectiveProgress) + shapeValue(hand, []) * 0.35
     netScore += valueBonus * (extras.style?.valueScale ?? 1) + efficiency * (extras.style?.efficiencyScale ?? 1)
   }
   return {
     ready,
-    waits: rawWaits,
+    waits,
     effectiveRemaining,
     specialScore,
     heuristic: 0,
@@ -1063,7 +1089,6 @@ function discardQuality(
   const rulesetId = extras.rulesetId ?? JIANAN_RULESET.id
   const jokerSubstitutes = extras.jokerSubstitutes ?? ['white']
   const waits = aiWaitingTiles(afterDiscard, exposedMelds, jokers, rulesetId, jokerSubstitutes)
-  const effectiveRemaining = waits.reduce((total, tile) => total + remainingCount(tile, visibleTiles), 0)
   let progress: HandProgress
   if (includeProgress) {
     progress = jiananProgress(afterDiscard, exposedMelds, jokers, visibleTiles, rulesetId, jokerSubstitutes)
@@ -1071,31 +1096,33 @@ function discardQuality(
     // 初筛阶段只算向听（DFS 一次，不做 34 面枚举），避免每个候选都跑完整进张枚举。
     const shanten = waits.length ? 0 : Math.max(1, handShanten(afterDiscard, {
       exposedMelds,
-      wildcardTiles: [...wildcardSet(jokers, jokerSubstitutes)],
+      wildcardTiles: [...wildcardSet([], jokerSubstitutes)],
       waitingTiles: (tiles, exposed) => aiWaitingTiles(tiles, exposed, jokers, rulesetId, jokerSubstitutes),
       specialHands: true,
     }))
-    progress = { shanten, waits, effectiveTiles: [], ukeire: effectiveRemaining, effectiveRemaining }
+    progress = { shanten, waits, effectiveTiles: [], ukeire: waits.reduce((total, tile) => total + remainingCount(tile, visibleTiles), 0), effectiveRemaining: waits.reduce((total, tile) => total + remainingCount(tile, visibleTiles), 0) }
   } else {
-    progress = { shanten: waits.length ? 0 : 8, waits, effectiveTiles: [], ukeire: effectiveRemaining, effectiveRemaining }
+    progress = { shanten: waits.length ? 0 : 8, waits, effectiveTiles: [], ukeire: 0, effectiveRemaining: 0 }
   }
-  const patternInfo = persona ? patternPotentialInfo(afterDiscard, exposedMelds, jokers) : null
-  const specialScore = patternInfo ? patternInfo.specialScore : specialPatternScore(afterDiscard, exposedMelds, jokers)
+  const patternInfo = persona ? patternPotentialInfo(afterDiscard, exposedMelds, []) : null
+  const specialScore = patternInfo ? patternInfo.specialScore : specialPatternScore(afterDiscard, exposedMelds, [])
   const safetyScore = publicSafetyScore(discarded, publicTiles, upperLastDiscard)
   const lateGame = (wallCount ?? 99) <= 8
   const isJokerDiscard = jokers.includes(discarded)
   const selfAfter = isJokerDiscard ? [...(extras.selfDiscards ?? []), discarded] : (extras.selfDiscards ?? [])
   const effectiveState = persona
-    ? effectiveReadyState(rulesetId, jokers, afterDiscard, exposedMelds, waits, progress.shanten, {
+    ? effectiveReadyState(rulesetId, jokers, afterDiscard, exposedMelds, waits, progress.shanten, jokerSubstitutes, {
       selfDiscards: selfAfter,
       exposedTripletMeldCount: extras.exposedTripletMeldCount,
       kongBloom: extras.kongBloom,
     })
-    : { ready: waits.length > 0, shanten: progress.shanten, capReady: false }
+    : { ready: waits.length > 0, shanten: progress.shanten, capReady: false, naturalReady: waits.length > 0, waits }
   const ready = effectiveState.ready
   const effectiveShanten = effectiveState.shanten
-  const effectiveProgress: HandProgress = { ...progress, shanten: effectiveShanten, waits }
-  const attackScore = handQualityAttackScore(ready ? waits : [], ready ? effectiveRemaining : 0, specialScore, lateGame)
+  const effectiveWaits = effectiveState.waits
+  const effectiveRemaining = effectiveWaits.reduce((total, tile) => total + remainingCount(tile, visibleTiles), 0)
+  const effectiveProgress: HandProgress = { ...progress, shanten: effectiveShanten, waits: effectiveWaits }
+  const attackScore = handQualityAttackScore(ready ? effectiveWaits : [], ready ? effectiveRemaining : 0, specialScore, lateGame)
   const safetyBonus = safetyScore * (lateGame && ready ? 4 : 2)
   let netScore = attackScore + safetyBonus
   let dangerPenalty = 0
@@ -1104,6 +1131,7 @@ function discardQuality(
   if (persona) {
     const valueBonus = handValueBonus({
       hand: afterDiscard, jokers, selfDiscards: selfAfter, weightedPatternBonus: patternInfo!.weightedBonus,
+      deutsch: deutschValuation(afterDiscard, jokers, effectiveState),
     })
     const readContext: ReadContext = {
       opponents: extras.opponents,
@@ -1121,24 +1149,17 @@ function discardQuality(
       ? opponentMemoryDanger(discarded, extras.memory, jokers, memoryWeight)
       : 0
     dangerScore = danger + memoryDanger
-    // 带精听牌已能靠封顶放行时，手里的精是合法万能牌而非累赘，不再奖励继续弃精刷倍数；
-    // 只有为转成德国（或无精听牌）而弃精时才给「主动弃精」加成。
-    const floatBonus = isJokerDiscard && !effectiveState.capReady
-      ? jokerFloatBonus({
-        handAfter: afterDiscard, jokers, selfDiscardsAfter: selfAfter,
-        postShanten: effectiveShanten, postReady: ready,
-      })
-      : 0
-    valueScore = valueBonus + floatBonus
-    const efficiency = ready ? 0 : progressValue(effectiveProgress) + shapeValue(afterDiscard, jokers) * 0.35
+    // 弃精不再靠额外奖励：精按自然牌算后，打掉不能还原的废精不会损失牌效，
+    // 还能提高博精倍率（由 valueBonus 实算）；能还原成胡的精则由自然向听/听口体现价值。
+    valueScore = valueBonus
+    const efficiency = ready ? 0 : progressValue(effectiveProgress) + shapeValue(afterDiscard, []) * 0.35
     const style = extras.style
     // 对手囤着某门花色时，听那门花色的剩余张更少：按记忆折扣听口价值（用于进攻选路）。
     const liveDiscount = extras.memory && memoryWeight > 0
-      ? opponentMemoryLiveDiscount(waits, extras.memory, jokers, memoryWeight)
+      ? opponentMemoryLiveDiscount(effectiveWaits, extras.memory, jokers, memoryWeight)
       : 0
     dangerPenalty = dangerScore * dangerWeight(ready, effectiveShanten, wallCount) * (style?.dangerScale ?? 1)
     netScore += valueBonus * (style?.valueScale ?? 1)
-      + floatBonus * (style?.floatScale ?? 1)
       + efficiency * (style?.efficiencyScale ?? 1)
       - dangerPenalty
       - liveDiscount * (style?.efficiencyScale ?? 1)
@@ -1151,7 +1172,7 @@ function discardQuality(
   }
   return {
     ready,
-    waits,
+    waits: effectiveWaits,
     effectiveRemaining,
     specialScore,
     heuristic: discardHeuristic(afterDiscard, discarded, jokers, earlyRound),
@@ -1231,27 +1252,24 @@ export function valueNetFeaturesForHand(input: ValueNetHandInput): number[] {
   const selfDiscards = [...(input.selfDiscards ?? [])]
   const wallCount = input.wallCount ?? 99
   const waits = aiWaitingTiles(hand, exposedMelds, jokers, rulesetId, jokerSubstitutes)
-  const effectiveRemaining = waits.reduce((total, tile) => total + remainingCount(tile, visibleTiles), 0)
   const progress = jiananProgress(hand, exposedMelds, jokers, visibleTiles, rulesetId, jokerSubstitutes)
-  const patternInfo = patternPotentialInfo(hand, exposedMelds, jokers)
+  const patternInfo = patternPotentialInfo(hand, exposedMelds, [])
   const discarded = input.discarded
   const isJokerDiscard = discarded !== undefined && jokers.includes(discarded)
   const selfAfter = isJokerDiscard ? [...selfDiscards, discarded] : selfDiscards
-  const effectiveState = effectiveReadyState(rulesetId, jokers, hand, exposedMelds, waits, progress.shanten, {
+  const effectiveState = effectiveReadyState(rulesetId, jokers, hand, exposedMelds, waits, progress.shanten, jokerSubstitutes, {
     selfDiscards: selfAfter,
     exposedTripletMeldCount: input.exposedTripletMeldCount,
     kongBloom: input.kongBloom,
   })
-  const effectiveProgress: HandProgress = { ...progress, shanten: effectiveState.shanten, waits }
+  const effectiveWaits = effectiveState.waits
+  const effectiveRemaining = effectiveWaits.reduce((total, tile) => total + remainingCount(tile, visibleTiles), 0)
+  const effectiveProgress: HandProgress = { ...progress, shanten: effectiveState.shanten, waits: effectiveWaits }
   const valueBonus = handValueBonus({
     hand, jokers, selfDiscards: selfAfter, weightedPatternBonus: patternInfo.weightedBonus,
+    deutsch: deutschValuation(hand, jokers, effectiveState),
   })
-  const floatBonus = isJokerDiscard && !effectiveState.capReady
-    ? jokerFloatBonus({
-      handAfter: hand, jokers, selfDiscardsAfter: selfAfter,
-      postShanten: effectiveState.shanten, postReady: effectiveState.ready,
-    })
-    : 0
+  const floatBonus = 0
   const danger = discarded !== undefined
     ? discardDanger(discarded, {
       opponents: input.opponents,
@@ -1306,7 +1324,7 @@ export function oneShantenQualityUkeire(
   if (progress.shanten !== 1 || !progress.effectiveTiles.length) return progress.ukeire
   const progressOptions = {
     exposedMelds,
-    wildcardTiles: [...wildcardSet(jokers, jokerSubstitutes)],
+    wildcardTiles: [...wildcardSet([], jokerSubstitutes)],
     waitingTiles: (tiles: TileType[], exposed: number) => aiWaitingTiles(tiles, exposed, jokers, rulesetId, jokerSubstitutes),
     specialHands: true,
   }
@@ -1322,13 +1340,11 @@ export function oneShantenQualityUkeire(
   for (const { tile, remaining } of progress.effectiveTiles) {
     if (remaining <= 0) continue
     const drawn = [...hand, tile]
-    const hasOrdinary = drawn.some((other) => !jokers.includes(other))
     let bestLive = 0
     const tried = new Set<TileType>()
     for (let index = 0; index < drawn.length; index += 1) {
       const discard = drawn[index]
       if (tried.has(discard)) continue
-      if (hasOrdinary && jokers.includes(discard)) continue
       tried.add(discard)
       const rest = [...drawn.slice(0, index), ...drawn.slice(index + 1)]
       // 先用结构向听快速筛掉「弃后还没听」的分支，只有确实听牌才去算听口活张。
@@ -1349,10 +1365,10 @@ export function oneShantenQualityUkeire(
   return Math.round(weighted * 100) / 100
 }
 
-/** 特殊牌型潜力：十三烂/七星十三烂、七对子，取最高方向。 */
-function specialPatternScore(hand: TileType[], exposedMelds: number, jokers: TileType[]) {
+/** 特殊牌型潜力：十三烂/七星十三烂、七对子，取最高方向。精按自然牌算（参数保留为传入的 wildcards）。 */
+function specialPatternScore(hand: TileType[], exposedMelds: number, wildcards: TileType[]) {
   if (exposedMelds > 0) return -20
-  const effectiveJokers = [...wildcardSet(jokers)]
+  const effectiveJokers = [...wildcardSet(wildcards, [])]
   return Math.max(
     shiSanLanPotential(hand, effectiveJokers),
     sevenPairsPotential(hand, effectiveJokers),

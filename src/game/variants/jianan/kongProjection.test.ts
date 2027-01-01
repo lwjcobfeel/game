@@ -20,12 +20,14 @@ function projection(kind: KongProjectionInput['kind']): KongProjectionInput {
   return { kind, hand, exposedMelds: 0, jokers: JOKERS, tile: 's9', visibleTiles: hand }
 }
 
-describe('杠后全听投影', () => {
-  it.each(['discard-gang', 'concealed-kong'] as const)('%s 移除正确牌组后为 34 种全听', (kind) => {
+describe('杠后听口投影（精按自然牌面）', () => {
+  it.each(['discard-gang', 'concealed-kong'] as const)('%s 移除正确牌组后不再把带精万能听口当成杠上开花', (kind) => {
     const result = projectKongBloom(projection(kind))
     expect(result.legal).toBe(true)
     expect(result.postKongHand).toEqual(POST_KONG_ALL_WAIT)
-    expect(result.waits).toHaveLength(TILE_TYPES.length)
-    expect(result.guaranteedKongBloom).toBe(true)
+    // 红中三张可拆成三元顺（红中-发财-白板）听发财，或作刻子听白板成对；精 m3/m4 不再当万能牌。
+    expect(result.waits).toEqual(['green', 'white'])
+    expect(result.waits).not.toHaveLength(TILE_TYPES.length)
+    expect(result.guaranteedKongBloom).toBe(false)
   })
 })

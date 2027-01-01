@@ -253,10 +253,11 @@ describe('吉安麻将 AI 杠决策评估', () => {
   })
 
   it('已听牌但暗杠后仍保持听牌时积极开杠（+6B 且多一次杠上开花）', () => {
-    // 手牌已是 3 面子 + 北单吊（听北）；暗杠东后 3 面子 + 北仍是听北，不破坏听牌，应开杠。
-    const hand: TileType[] = ['east', 'east', 'east', 'east', 'm2', 'm3', 'm4', 'p1', 'p2', 'p3', 's1', 's2', 's3', 'north']
+    // 手牌 3 面子 + m9 单吊，暗杠 p9 后仍听 m9，听口不减少，应开杠。
+    // （不能用风牌刻子测：推精风牌可拆成风顺+对子，暗杠会明显缩听。）
+    const hand: TileType[] = ['p9', 'p9', 'p9', 'p9', 'm2', 'm3', 'm4', 'p1', 'p2', 'p3', 's1', 's2', 's3', 'm9']
     const decision = decideTurn(turnView(hand))
-    expect(decision).toEqual({ kind: 'concealed-kong', tile: 'east' })
+    expect(decision).toEqual({ kind: 'concealed-kong', tile: 'p9' })
   })
   it('已听牌且暗杠会拆散听牌/高番牌型时放弃暗杠', () => {
     // 七对听牌（m1 四张算两对 + 4 对 + 北/西单吊）：暗杠 m1 会把七对听牌拆没，放弃暗杠。
@@ -448,14 +449,24 @@ describe('新规则：带精自摸封顶与博精封顶感知', () => {
     expect(hand[index]).toBe('north')
   })
 
-  it('手握 3 张正精时主动打出一张启动博精，而不是一直攥着带精万能牌', () => {
+  it('孤张正精不再当万能牌白留：主动打出启动博精', () => {
+    const jokers: TileType[] = ['m2', 'm3']
+    const hand: TileType[] = ['m2', 'p6', 'm1', 'p4', 'p8', 's5', 's8', 's3', 's4', 's2', 'red', 'east', 'south', 'north']
+    const index = chooseDiscardIndex(hand, jokers, () => 0, {
+      exposedMelds: 0, visibleTiles: hand, publicTiles: [], wallCount: 60,
+      persona: true, rulesetId: 'jianan-legacy', selfDiscards: [], jokerSubstitutes: [], opponents: [],
+    })
+    expect(hand[index]).toBe('m2')
+  })
+
+  it('三张正精已按牌面成刻子（精还原）时不乱拆，先打孤张字牌', () => {
     const jokers: TileType[] = ['m2', 'm3']
     const hand: TileType[] = ['m2', 'm2', 'm2', 'p6', 'm1', 'p4', 'p8', 's5', 's8', 'm3', 's3', 's4', 's2', 'red']
     const index = chooseDiscardIndex(hand, jokers, () => 0, {
       exposedMelds: 0, visibleTiles: hand, publicTiles: [], wallCount: 60,
       persona: true, rulesetId: 'jianan-legacy', selfDiscards: [], jokerSubstitutes: [], opponents: [],
     })
-    expect(hand[index]).toBe('m2')
+    expect(hand[index]).toBe('red')
   })
 })
 

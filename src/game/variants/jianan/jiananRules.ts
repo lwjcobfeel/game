@@ -728,6 +728,36 @@ export function waitingTiles(hand: TileType[], exposedMeldCount: number, jokers:
   return waits
 }
 
+const naturalWaitingTilesCache = new Map<string, TileType[]>()
+
+/**
+ * 推精自然口径听口：手牌里的精牌一律按自身牌面当普通牌用（不当万能牌），
+ * 只有替身牌（如白板）仍可按规则替代精牌/替身牌面。
+ * 用于 AI 判断「把精按牌面还原」时真正成立的听牌，避免把万能牌算成假听口。
+ */
+export function naturalWaitingTiles(
+  hand: TileType[],
+  exposedMeldCount: number,
+  jokers: readonly TileType[] = [],
+  jokerSubstitutes: readonly TileType[] = [],
+  options: PatternOptions = {},
+): TileType[] {
+  const cacheKey = `${exposedMeldCount}|${sortedTilesKey(jokers)}|${sortedTilesKey(jokerSubstitutes)}|${options.bigSevenPairs ? 1 : 0}:${options.exposedTripletMeldCount ?? 'x'}|${sortedTilesKey(hand)}`
+  const cached = naturalWaitingTilesCache.get(cacheKey)
+  if (cached) return cached
+  const jokerSet = new Set(jokers)
+  const waits = TILE_TYPES.filter((tile) => {
+    const winHand = [...hand, tile]
+    // 手牌里的所有精（含作为胡牌张摸进来的那张）都声明为「按牌面使用」：
+    // 万能牌数量归零，但仍保留精牌牌面给替身牌做受限替代。
+    const ordinaryJokers = winHand.filter((item) => jokerSet.has(item))
+    return evaluateBasePattern(winHand, exposedMeldCount, [...jokers], ordinaryJokers, [...jokerSubstitutes], options) !== null
+  })
+  if (naturalWaitingTilesCache.size >= 30_000) naturalWaitingTilesCache.clear()
+  naturalWaitingTilesCache.set(cacheKey, waits)
+  return waits
+}
+
 /**
  * 听任意：覆盖所有尚可能摸入的牌面；手中已占满四张的牌面无需再等待第五张。
  * 产品规则（2026-10 确认）：吉安麻将听任意**只能自摸**——点炮胡（含地胡）与抢杠胡

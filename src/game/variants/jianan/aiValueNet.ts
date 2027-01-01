@@ -143,7 +143,7 @@ export function extractValueFeatures(state: ValueFeatureState): number[] {
   feature.push(clamp(shapes.adjacency, 0, 10) / 10)
   feature.push(clamp(shapes.honors, 0, 7) / 7)
   feature.push(clamp(shapes.terminals, 0, 6) / 6)
-  feature.push(clamp(shapeValue(hand, [...jokers]), 0, 36) / 36)
+  feature.push(clamp(shapeValue(hand, []), 0, 36) / 36)
   feature.push(clamp(progressValue(progress), 0, 280) / 280)
   // 27~30：对手威胁、放炮危险、桌面分差、牌河状态
   feature.push(clamp(state.threat, 0, 1))
