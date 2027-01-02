@@ -875,6 +875,8 @@ function removeClaimedMeldTiles(hand: TileType[], meld: ChiMeld, tile: TileType)
 
 interface DiscardQuality {
   ready: boolean
+  /** 推精：手牌带精且未博精，这张听牌只能自摸、不能接炮。 */
+  selfDrawOnlyReady?: boolean
   waits: TileType[]
   effectiveRemaining: number
   specialScore: number
@@ -1060,8 +1062,14 @@ function compareClaimQuality(a: DiscardQuality, b: DiscardQuality): number {
   return 0
 }
 
-function compareQuality(a: DiscardQuality, b: DiscardQuality): number {
-  if (a.ready !== b.ready) return a.ready ? 1 : -1
+function compareQuality(a: DiscardQuality, b: DiscardQuality, deferSelfDrawOnly = false): number {
+  if (a.ready !== b.ready) {
+    // 只能靠自摸的带精听牌不具备抢铳资格：若净分明显落后，就不能无条件压过弃精/安全张。
+    // 仅用于回合弃牌排序；吃碰后的听牌判定仍按原口径。
+    if (deferSelfDrawOnly && a.ready && a.selfDrawOnlyReady) return a.netScore >= b.netScore - 20 ? 1 : -1
+    if (deferSelfDrawOnly && b.ready && b.selfDrawOnlyReady) return b.netScore >= a.netScore - 20 ? -1 : 1
+    return a.ready ? 1 : -1
+  }
   if (a.netScore !== b.netScore) return a.netScore - b.netScore
   if (!a.ready && a.specialScore !== b.specialScore) return a.specialScore - b.specialScore
   const progress = compareHandProgress(a.progress, b.progress)
@@ -1169,7 +1177,17 @@ function discardQuality(
   const effectiveWaits = effectiveState.waits
   const effectiveRemaining = effectiveWaits.reduce((total, tile) => total + remainingCount(tile, visibleTiles), 0)
   const effectiveProgress: HandProgress = { ...progress, shanten: effectiveShanten, waits: effectiveWaits }
-  const attackScore = handQualityAttackScore(ready ? effectiveWaits : [], ready ? effectiveRemaining : 0, specialScore, lateGame)
+  // 推精：手牌有精且自己还没博精时，点炮胡资格为 0，所谓「自然听牌」只能靠自摸，
+  // 不能按可抢铳的听牌给全额进攻分，也不能因此放松防守权重；同时首选应主动飘精解锁点炮与博精。
+  const canRon = isRonEligible(rulesetId, afterDiscard, jokers, selfAfter)
+  const selfDrawOnlyReady = persona && ready && !canRon && !wild
+  const attackScore = handQualityAttackScore(
+    ready ? effectiveWaits : [],
+    ready ? effectiveRemaining : 0,
+    specialScore,
+    lateGame,
+    selfDrawOnlyReady,
+  )
   const safetyBonus = safetyScore * (lateGame && ready ? 4 : 2)
   let netScore = attackScore + safetyBonus
   let dangerPenalty = 0
@@ -1204,9 +1222,16 @@ function discardQuality(
     const liveDiscount = extras.memory && memoryWeight > 0
       ? opponentMemoryLiveDiscount(effectiveWaits, extras.memory, jokers, memoryWeight)
       : 0
-    dangerPenalty = dangerScore * dangerWeight(ready, effectiveShanten, wallCount) * (style?.dangerScale ?? 1)
+    // 仅能自摸的「带精听牌」不能享受听牌的防守放松，避免为保自摸去搏高危险中张点炮。
+    dangerPenalty = dangerScore * dangerWeight(ready && canRon, effectiveShanten, wallCount) * (style?.dangerScale ?? 1)
+    // 首次飘精解锁点炮资格：让攥精听牌的 AI 愿意先打精，而不是抱着精打危险张。
+    const unlockRonBonus = rulesetId === 'jianan-legacy' && isJokerDiscard
+      && !isRonEligible(rulesetId, afterDiscard, jokers, extras.selfDiscards ?? [])
+      ? (afterDiscard.some((tile) => jokers.includes(tile)) ? 8 : 22)
+      : 0
     netScore += valueBonus * (style?.valueScale ?? 1)
       + efficiency * (style?.efficiencyScale ?? 1)
+      + unlockRonBonus
       - dangerPenalty
       - liveDiscount * (style?.efficiencyScale ?? 1)
     // 染手路线：留目标花色本身给一点点额外牌值，不改变牌效/危险的量纲。
@@ -1218,6 +1243,7 @@ function discardQuality(
   }
   return {
     ready,
+    selfDrawOnlyReady,
     waits: effectiveWaits,
     effectiveRemaining,
     specialScore,
@@ -1234,11 +1260,30 @@ function discardQuality(
 /** 失误时允许挑次优候选的最大分差：只和「差不多」的牌换，不故意拆好型、送大炮。 */
 const MISTAKE_CHOICE_WINDOW = 18
 
-function handQualityAttackScore(waits: TileType[], effectiveRemaining: number, specialScore: number, lateGame = false) {
+function handQualityAttackScore(
+  waits: TileType[],
+  effectiveRemaining: number,
+  specialScore: number,
+  lateGame = false,
+  selfDrawOnly = false,
+) {
   // 残局未听牌时更看重听口（冲牌）：攻击分整体上调。
-  const readyBonus = waits.length > 0 ? 80 : 0
-  const lateBonus = lateGame && waits.length > 0 ? 20 : 0
+  // 只靠自摸的带精听牌不能接炮，听牌收益按可抢铳听牌的约一半计。
+  const readyBonus = waits.length > 0 ? (selfDrawOnly ? 36 : 80) : 0
+  const lateBonus = lateGame && waits.length > 0 ? (selfDrawOnly ? 8 : 20) : 0
   return readyBonus + lateBonus + waits.length * 10 + effectiveRemaining * 2 + specialScore * 3
+}
+
+/** 推精点炮资格：与 canTuiJingWinOnDiscard 同口径（手牌无精且自己牌河已博精）。 */
+function isRonEligible(
+  rulesetId: string,
+  hand: readonly TileType[],
+  jokers: readonly TileType[],
+  selfDiscards: readonly TileType[],
+): boolean {
+  if (rulesetId !== 'jianan-legacy' || !jokers.length) return true
+  if (hand.some((tile) => jokers.includes(tile))) return false
+  return selfDiscards.some((tile) => jokers.includes(tile))
 }
 
 /**
@@ -1564,7 +1609,7 @@ export function chooseDiscardIndex(
     return { index, score, quality }
   })
   preliminary.sort((a, b) => {
-    if (a.quality && b.quality) return compareQuality(b.quality, a.quality) || a.score - b.score
+    if (a.quality && b.quality) return compareQuality(b.quality, a.quality, true) || a.score - b.score
     return a.score - b.score
   })
   if (!persona && options.wallCount != null && options.wallCount > 60) return preliminary[0]?.index ?? 0
@@ -1588,7 +1633,7 @@ export function chooseDiscardIndex(
     }
   })
   shortlist.sort((a, b) => {
-    if (a.quality && b.quality) return compareQuality(b.quality, a.quality) || a.score - b.score
+    if (a.quality && b.quality) return compareQuality(b.quality, a.quality, true) || a.score - b.score
     return a.score - b.score
   })
   // 精确牌效只在「前两名都是一向听且分差很接近」时补算：按有效进张后续听口活张给进张加权，
@@ -1624,7 +1669,7 @@ export function chooseDiscardIndex(
     }
     if (touched) {
       shortlist.sort((a, b) => {
-        if (a.quality && b.quality) return compareQuality(b.quality, a.quality) || a.score - b.score
+        if (a.quality && b.quality) return compareQuality(b.quality, a.quality, true) || a.score - b.score
         return a.score - b.score
       })
     }
@@ -1679,7 +1724,7 @@ export function chooseDiscardIndex(
     }
     if (touched) {
       shortlist.sort((a, b) => {
-        if (a.quality && b.quality) return compareQuality(b.quality, a.quality) || a.score - b.score
+        if (a.quality && b.quality) return compareQuality(b.quality, a.quality, true) || a.score - b.score
         return a.score - b.score
       })
     }

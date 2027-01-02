@@ -522,3 +522,28 @@ describe('推精高倍封顶：精恢复万能牌口径', () => {
     expect(hand[index]).toBe('m3')
   })
 })
+
+describe('推精攥精听牌防守：不能点炮时不搏危险中张', () => {
+  const jokers: TileType[] = ['east', 'south']
+  // 对手已飘正精 + 副精（博精 ×8），牌河很长、残局，能接点炮。
+  const opponentRiver: TileType[] = [
+    'east', 'south', 'p2', 'p5', 's3', 's7', 'west', 'p1', 'p8', 's2', 's6', 's9', 'red', 'green', 'p3',
+  ]
+  // 手里两张副精（南）按牌面作将；打六万可成「只能自摸」的带精听牌，且六万对已博精对手是危险中张。
+  const hand: TileType[] = ['m2', 'm3', 'm4', 'm5', 'm6', 'm6', 'm7', 'p6', 'p7', 'p8', 's9', 's9', 'south', 'south']
+
+  it('未博精且手握精时，不为了带精自摸听牌打六万点炮，优先飘精或打安全张', () => {
+    const index = chooseDiscardIndex(hand, jokers, () => 0, {
+      exposedMelds: 0,
+      visibleTiles: [...hand, ...opponentRiver],
+      publicTiles: opponentRiver,
+      wallCount: 16,
+      persona: true,
+      rulesetId: 'jianan-legacy',
+      selfDiscards: [],
+      jokerSubstitutes: [],
+      opponents: [{ discards: opponentRiver, melds: [] }],
+    })
+    expect(hand[index]).not.toBe('m6')
+  })
+})
