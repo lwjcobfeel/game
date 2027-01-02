@@ -213,7 +213,7 @@ export function useJiananGame({
     state,
     later: timer.later,
   })
-  // 跟庄：开局第一圈，庄家首弃后三闲家各出一张同牌 → 庄家向三家各付底分。
+  // 跟庄：开局第一圈，庄家首弃后三闲家各出一张同牌 → 庄家向三家各付 10 个底分。
   const followDealer = createFollowDealerTracker({
     players: state.players,
     dealerIndex: () => state.dealer.value,

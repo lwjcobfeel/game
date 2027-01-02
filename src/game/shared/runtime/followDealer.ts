@@ -1,5 +1,5 @@
 // 「跟庄」规则：开局第一圈，庄家打出的第一张牌，三个闲家在第一圈各出一张同牌，
-// 则庄家向其他三家各给付一个底分（不影响牌局进行）。
+// 则庄家向其他三家各给付 10 个底分（1 元场即庄家 −30 元、三家各 +10 元；不影响牌局进行）。
 // 窗口失效：闲家出牌不同 / 庄家再次出牌 / 同一闲家重复出牌 / 发生吃、碰、杠等打断动作。
 import type { GamePlayer, ScoreDelta, TileType } from '../../core/contracts/types'
 
@@ -88,14 +88,18 @@ export function createFollowDealerTracker(options: FollowDealerTrackerOptions): 
   return { onDiscard, interrupt, reset, snapshot, restore }
 }
 
-/** 庄家向其他三家各付一个底分：庄家 −3B，三家各 +1B（金额模式下按底注换算成整数元）。 */
+/** 跟庄给付倍数：每家 10 个底分，庄家共付 30 个底分。 */
+export const FOLLOW_DEALER_UNITS = 10
+
+/** 庄家向其他三家各付 FOLLOW_DEALER_UNITS 个底分：庄家 −3×10B，三家各 +10B（金额模式下按底注换算成整数元）。 */
 export function applyFollowDealerScore(
   players: GamePlayer[],
   dealerIndex: number,
   baseScore: number,
   convertDeltas?: (deltas: number[]) => number[],
 ): ScoreDelta[] {
-  const rawDeltas = players.map((_, index) => (index === dealerIndex ? -baseScore * 3 : baseScore))
+  const unit = baseScore * FOLLOW_DEALER_UNITS
+  const rawDeltas = players.map((_, index) => (index === dealerIndex ? -unit * 3 : unit))
   const amounts = convertDeltas ? convertDeltas(rawDeltas) : rawDeltas
   const deltas: ScoreDelta[] = [{ playerIndex: dealerIndex, amount: amounts[dealerIndex] }]
   players.forEach((player, index) => {

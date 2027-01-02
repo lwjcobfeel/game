@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { GamePlayer, TileType } from '../../core/contracts/types'
+import { convertDeltasToYuan } from '../../core/local/tableMoney'
 import { applyFollowDealerScore, createFollowDealerTracker } from './followDealer'
 
 function player(seat: number, score = 1000): GamePlayer {
@@ -22,7 +23,7 @@ function harness() {
 }
 
 describe('跟庄（followDealer）', () => {
-  it('庄家首弃后三闲家各出一张同牌 → 庄家向三家各付一底分', () => {
+  it('庄家首弃后三闲家各出一张同牌 → 庄家向三家各付 10 个底分', () => {
     const { players, onTrigger, tracker } = harness()
     expect(tracker.onDiscard(0, 'north')).toBe(false)
     expect(tracker.onDiscard(1, 'north')).toBe(false)
@@ -32,12 +33,12 @@ describe('跟庄（followDealer）', () => {
     expect(onTrigger).toHaveBeenCalledOnce()
     const deltas = onTrigger.mock.calls[0]![0] as Array<{ playerIndex: number; amount: number }>
     expect(deltas).toEqual([
-      { playerIndex: 0, amount: -300 },
-      { playerIndex: 1, amount: 100 },
-      { playerIndex: 2, amount: 100 },
-      { playerIndex: 3, amount: 100 },
+      { playerIndex: 0, amount: -3000 },
+      { playerIndex: 1, amount: 1000 },
+      { playerIndex: 2, amount: 1000 },
+      { playerIndex: 3, amount: 1000 },
     ])
-    expect(players.map((p) => p.score)).toEqual([700, 1100, 1100, 1100])
+    expect(players.map((p) => p.score)).toEqual([-2000, 2000, 2000, 2000])
   })
 
   it('任意闲家出的牌不同 → 窗口失效，不再给付', () => {
@@ -111,10 +112,24 @@ describe('跟庄（followDealer）', () => {
     const players = [player(0), player(1), player(2), player(3)]
     const deltas = applyFollowDealerScore(players, 0, 100)
     expect(deltas).toEqual([
-      { playerIndex: 0, amount: -300 },
-      { playerIndex: 1, amount: 100 },
-      { playerIndex: 2, amount: 100 },
-      { playerIndex: 3, amount: 100 },
+      { playerIndex: 0, amount: -3000 },
+      { playerIndex: 1, amount: 1000 },
+      { playerIndex: 2, amount: 1000 },
+      { playerIndex: 3, amount: 1000 },
     ])
+  })
+
+  it('1 元场金额模式换算为庄家 −30 元、三家各 +10 元', () => {
+    const players = [player(0), player(1), player(2), player(3)]
+    const deltas = applyFollowDealerScore(
+      players, 0, 100, (raw) => convertDeltasToYuan(raw, 1, 100),
+    )
+    expect(deltas).toEqual([
+      { playerIndex: 0, amount: -30 },
+      { playerIndex: 1, amount: 10 },
+      { playerIndex: 2, amount: 10 },
+      { playerIndex: 3, amount: 10 },
+    ])
+    expect(players.map((p) => p.score)).toEqual([970, 1010, 1010, 1010])
   })
 })
